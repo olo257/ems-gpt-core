@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hp_profile_service import DHW_MODE, heating_profile, temperature_counts
+
 import json
 from datetime import datetime, timedelta
 from typing import Callable
@@ -84,7 +86,9 @@ def optimize_hp_heating_slots(rows: list[dict], past_states: list[bool], require
                 choices = [False] if delivered >= required_slots else [False, True]
             for turn_on in choices:
                 if turn_on:
-                    if current_phase == "GAP" and current_gap < min_gap_slots:
+                    if not row.get("_hp_allowed", True):
+                        continue
+                    if current_phase in ("GAP", "WINDOW_GAP") and current_gap < min_gap_slots:
                         continue
                     new_phase = "ON"
                     new_run = min(min_cycle_slots, current_run + 1) if current_phase == "ON" else 1
@@ -95,11 +99,16 @@ def optimize_hp_heating_slots(rows: list[dict], past_states: list[bool], require
                 else:
                     if current_phase == "ON" and current_run < min_cycle_slots:
                         continue
-                    if current_phase == "GAP" and current_gap >= max_gap_slots and delivered < required_slots:
+                    if (current_phase == "GAP" and current_gap >= max_gap_slots
+                            and delivered < required_slots and row.get("_hp_allowed", True)):
                         continue
-                    new_phase = "GAP" if current_phase in ("ON", "GAP") else "BEFORE"
+                    new_phase = "GAP" if current_phase in ("ON", "GAP", "WINDOW_GAP") else "BEFORE"
+                    if new_phase == "GAP" and not row.get("_hp_allowed", True):
+                        new_phase = "WINDOW_GAP"
+                    if current_phase == "WINDOW_GAP":
+                        new_phase = "WINDOW_GAP"
                     new_run = 0
-                    new_gap = (current_gap + 1) if current_phase == "GAP" else (1 if current_phase == "ON" else 0)
+                    new_gap = (current_gap + 1) if current_phase in ("GAP", "WINDOW_GAP") else (1 if current_phase == "ON" else 0)
                     new_delivered = delivered
                     new_cost, new_selected = cost, selected
                 new_state = (new_delivered, new_phase, new_run, new_gap)
@@ -113,7 +122,10 @@ def optimize_hp_heating_slots(rows: list[dict], past_states: list[bool], require
     if complete:
         return set(min(complete, key=lambda value: value[0])[1])
     # A late replan must fail toward comfort: use every feasible future slot.
-    fallback = max(states.items(), key=lambda item: (item[0][0], -item[1][0]))[1][1] if states else ()
+    feasible = ((state, value) for state, value in states.items()
+                if state[1] != "ON" or state[2] >= min_cycle_slots)
+    fallback = max(feasible, key=lambda item: (item[0][0], -item[1][0]),
+                   default=(None, (0.0, ())))[1][1]
     return set(fallback)
 
 
@@ -148,19 +160,25 @@ def elapsed_hp_plan_states(cur, day_start: datetime, cutoff: datetime) -> tuple[
     return states, unknown
 
 
-def hp_heating_window_indices(rows: list[dict], day_value,
-                              latest_end_hour: int = 19) -> set[int]:
-    """Comfort starts at 07:00 and has priority over battery sale windows."""
+def hp_heating_window_indices(rows: list[dict], day_value, windows=None, workday_anchor: int = 0) -> set[int]:
+    """Return full slots inside the profile's local-time windows."""
+    if windows is None:
+        windows = heating_profile({}).windows
     day_start = datetime.combine(day_value, datetime.min.time())
+    bounds = []
+    for start, end in windows:
+        shift = timedelta(days=int(end <= workday_anchor))
+        bounds.append((day_start + shift + timedelta(minutes=start),
+                       day_start + shift + timedelta(minutes=end)))
     return {index for index, row in enumerate(rows)
-            if day_start + timedelta(hours=7) <= row['slot_start']
-            and (row.get('slot_end') or row['slot_start']+timedelta(minutes=15))
-                <= day_start+timedelta(hours=latest_end_hour)}
+            if any(start <= row['slot_start']
+                   and (row.get('slot_end') or row['slot_start'] + timedelta(minutes=15)) <= end
+                   for start, end in bounds)}
 
 
 def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
                            cutoff, options: dict, run_id: str,
-                           record_event: Callable) -> dict:
+                           record_event: Callable, *, committed_hp_windows=None) -> dict:
     """Load HP/DHW histories and prepare per-slot heating inputs for dispatch."""
     hp_shortfalls = []
     # Learn recurring DHW demand independently from native household
@@ -180,43 +198,24 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
             float(value["mean_dhw_kwh"] or 0.0)
         for value in cur.fetchall() if int(value["sample_count"] or 0) >= 2
     }
-    # Qualify the heating day from actual garden readings beginning at
-    # 19:00 the previous evening through 05:59 local time. The +5 hour
-    # shift maps prior-evening readings to their following heating day.
-    # Count only readings strictly below the operator threshold, and
-    # exclude future telemetry so replans can qualify immediately.
-    night_threshold = float(options.get("night_heating_threshold_c", 10.0))
-    day_values = sorted({row.get("local_day") or row["slot_start"].date() for row in rows})
-    night_min_by_day = {}
-    if day_values:
-        markers = ",".join(["%s"] * len(day_values))
-        cur.execute(f"""SELECT DATE(slot_start + INTERVAL 5 HOUR) heating_day,
-          SUM(CASE WHEN actual_temperature_c < %s THEN 1 ELSE 0 END) below_count
-          FROM ems_gpt_slots
-          WHERE DATE(slot_start + INTERVAL 5 HOUR) IN ({markers})
-            AND (TIME(slot_start)>='19:00:00' OR TIME(slot_start)<'06:00:00')
-            AND slot_start<=%s
-            AND actual_temperature_c IS NOT NULL
-          GROUP BY DATE(slot_start + INTERVAL 5 HOUR)""",
-          (night_threshold, *day_values, now))
-        night_min_by_day = {
-            str(value["heating_day"]): {
-                "sample_count": int(value["below_count"] or 0),
-            }
-            for value in cur.fetchall()
-        }
-
-    required_slots = max(1, int(float(options.get("hp_min_heating_hours", 10.0)) * 4 + 0.999999))
-    min_cycle_slots = max(1, int(float(options.get("hp_min_cycle_hours", 2.0)) * 4 + 0.999999))
-    min_gap_slots = max(1, int(float(options.get("hp_min_cycle_break_hours", 1.0)) * 4 + 0.999999))
-    max_gap_slots = max(min_gap_slots, int(float(options.get("hp_max_cycle_break_hours", 3.0)) * 4 + 0.999999))
+    profile = heating_profile(options)
+    day_values = sorted({profile.workday(row["slot_start"]) for row in rows})
+    counts = (temperature_counts(cur, profile, day_values, now)
+              if (committed_hp_windows is None and profile.hours
+                  and profile.temperature_enabled and profile.mode != DHW_MODE) else {})
+    required_slots = int(profile.hours * 4)
+    min_cycle_slots = int(profile.min_run_hours * 4)
+    min_gap_slots = int(profile.min_break_hours * 4)
+    max_gap_slots = int(profile.max_break_hours * 4)
     hp_fallback_kw = max(0.0, float(options.get("hp_planned_power_kw", 1.5)))
     hp_history_start = min(day_values) - timedelta(days=28) if day_values else now.date()
-    cur.execute("""SELECT local_day,actual_heating_consumed_kwh
+    hp_meter = ("actual_cooling_consumed_kwh" if profile.is_cooling
+                else "actual_heating_consumed_kwh")
+    cur.execute(f"""SELECT local_day,{hp_meter} actual_heating_consumed_kwh
       FROM ems_gpt_slots WHERE local_day>=%s AND local_day<%s
         AND actual_recorded_at IS NOT NULL AND plan_published=1
         AND execution_reason LIKE 'CORE_TELEMETRY_%%'
-        AND actual_heating_consumed_kwh>0.02""",
+        AND {hp_meter}>0.02""",
         (hp_history_start, min(day_values) if day_values else now.date()))
     hp_heating_history = list(cur.fetchall())
     hp_history_weights = {
@@ -230,22 +229,24 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
             hp_heating_history, day_value, hp_history_weights, hp_fallback_kw)
         planned_hp_kw_by_day[day_value] = max(0.0, float(hp_power["power_kw"]))
         record_event("historical_hp_power_forecast", "planner", {
-            "planning_day": str(day_value),
+            "planning_day": str(day_value), "hp_mode": profile.mode,
             "planned_power_kw": round(planned_hp_kw_by_day[day_value], 3),
             **hp_power,
         })
     cycle_penalty = max(0.0, float(options.get("hp_cycle_start_penalty_pln", 0.25)))
-    hp_selected_indices = set()
-    for day_value in day_values:
+    hp_selected_indices = ({index for index, row in enumerate(rows)
+                            if row["slot_start"] in committed_hp_windows}
+                           if committed_hp_windows is not None else set())
+    for day_value in day_values if committed_hp_windows is None else ():
         planned_hp_kw = planned_hp_kw_by_day[day_value]
         day_key = str(day_value)
-        night_forecast = night_min_by_day.get(day_key) or {}
-        if not hp_temperature_eligible(
-                int(night_forecast.get("sample_count") or 0)):
+        if (not required_slots or profile.mode == DHW_MODE
+                or (profile.temperature_enabled and not hp_temperature_eligible(
+                    counts.get(day_value, {}).get("qualifying_now", 0), profile.temperature_samples))):
             continue
         indexed_rows = [(index, row) for index, row in enumerate(rows)
-                        if (row.get("local_day") or row["slot_start"].date()) == day_value]
-        day_start = datetime.combine(day_value, datetime.min.time())
+                        if profile.workday(row["slot_start"]) == day_value]
+        day_start = datetime.combine(day_value, datetime.min.time()) + timedelta(minutes=profile.workday_anchor)
         # Planning remains independent from PPD and operator overrides.
         # For elapsed slots the planner assumes its own published plan
         # was executed.  Differences belong to execution analytics and
@@ -260,32 +261,26 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
                 "action": "NO_HEATING_CREDIT_CONTINUE_PLANNING",
             }, "WARNING")
         day_rows = [row for _, row in indexed_rows]
-        def select_with_end_hour(end_hour: int) -> set[int]:
-            allowed = hp_heating_window_indices(day_rows, day_value, end_hour)
-            allowed_positions = sorted(allowed)
-            first_slot = day_rows[allowed_positions[0]]["slot_start"] if allowed_positions else None
-            candidate_rows = []
-            for index in allowed_positions:
-                row = dict(day_rows[index])
-                delay_slots = max(0, int(
-                    (row["slot_start"] - first_slot).total_seconds() // 900
-                )) if first_slot is not None else 0
-                row["_hp_start_delay_penalty_pln"] = delay_slots * 0.75
-                candidate_rows.append(row)
-            selected = optimize_hp_heating_slots(
-                candidate_rows, past_states, required_slots,
-                min_cycle_slots, min_gap_slots, max_gap_slots,
-                planned_hp_kw, cycle_penalty)
-            return {allowed_positions[index] for index in selected}
+        def select_with_windows(windows) -> set[int]:
+            allowed = hp_heating_window_indices(day_rows, day_value, windows, profile.workday_anchor)
+            if not allowed:
+                return set()
+            # Keep excluded slots in the timeline so a cycle cannot jump over
+            # a window boundary and a scheduled break counts in real time.
+            first_slot = day_rows[min(allowed)]["slot_start"]
+            candidate_rows = [
+                dict(row, _hp_allowed=index in allowed, _hp_start_delay_penalty_pln=
+                     max(0, (row["slot_start"] - first_slot).total_seconds() // 900) * 0.75)
+                for index, row in enumerate(day_rows)
+            ]
+            return optimize_hp_heating_slots(
+                candidate_rows, past_states, required_slots, min_cycle_slots,
+                min_gap_slots, max_gap_slots, planned_hp_kw, cycle_penalty)
 
-        # Keep the ordinary 19:00 boundary when it can meet the full daily
-        # heating requirement. If not, use the remaining time through 20:00,
-        # with comfort taking priority over SELL. HP energy feeds the SOC
-        # and BUY-capacity calculations as a required load.
-        selected_local = select_with_end_hour(19)
+        selected_local = select_with_windows(profile.windows)
         delivered_slots = sum(past_states) + len(selected_local)
-        if delivered_slots < required_slots:
-            selected_local = select_with_end_hour(20)
+        if delivered_slots < required_slots and profile.extended_windows:
+            selected_local = select_with_windows(profile.extended_windows)
             delivered_slots = sum(past_states) + len(selected_local)
         if delivered_slots < required_slots:
             hp_shortfalls.append({
@@ -303,26 +298,29 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
     cur.execute("""SELECT * FROM ems_gpt_core_consumption_forecasts
       WHERE slot_start>=%s ORDER BY slot_start""", (cutoff,))
     component_rows = {item["slot_start"]: item for item in cur.fetchall()}
-    previous_loads = {item["slot_start"]: item.get("forecast_heat_pump_load_kwh")
-                      for item in source}
+    previous_loads = ({} if profile.is_cooling else {
+        item["slot_start"]: item.get("forecast_heat_pump_load_kwh") for item in source})
     component_heat = {}
     selected_times = [rows[i]["slot_start"] for i in sorted(hp_selected_indices)]
-    if selected_times:
+    if selected_times and not profile.is_cooling:
         evidence = component_rows.get(selected_times[0]) or {}
-        profile = json.loads(evidence.get("heat_profile_json") or "null")
-        if profile:
+        heat_curve = json.loads(evidence.get("heat_profile_json") or "null")
+        if heat_curve:
             cur.execute("""SELECT slot_start,actual_heating_consumed_kwh heat_kwh
               FROM ems_gpt_slots WHERE slot_start>=%s AND slot_start<%s
                 AND actual_recorded_at IS NOT NULL
               ORDER BY slot_start""", (cutoff-timedelta(days=1),cutoff))
-            component_heat = heating_profile_for_plan(selected_times,profile,list(cur.fetchall()))
+            component_heat = heating_profile_for_plan(selected_times,heat_curve,list(cur.fetchall()))
     record_event("planner_consumption_batch", "planner", {
         "run_id": run_id,
         "batch_ids": sorted({item["batch_id"] for item in component_rows.values()}),
         "profiled_heat_slots": len(component_heat),
-        "heat_fallback": "PRESERVE_PREVIOUS_OR_HISTORICAL_POWER" if not component_heat else None})
+        "hp_mode": profile.mode,
+        "heat_fallback": ("COOLING_HISTORICAL_POWER_OR_CONFIG" if profile.is_cooling else
+                          "PRESERVE_PREVIOUS_OR_HISTORICAL_POWER" if not component_heat else None)})
     return {
         "dhw_profile": dhw_profile,
+        "hp_profile": profile,
         "hp_fallback_kw": hp_fallback_kw,
         "planned_hp_kw_by_day": planned_hp_kw_by_day,
         "hp_selected_indices": hp_selected_indices,
@@ -339,10 +337,12 @@ def persist_independent_hp_schedule(db, now, cutoff, options, schedule_id, recor
     OFF means the existing DHW-only script, never power-off. A failed HP
     refresh retains the last committed per-slot schedule and is reported.
     """
+    profile = heating_profile(options)
     with db() as conn, conn.cursor() as cur:
         cur.execute("""SELECT * FROM ems_gpt_slots WHERE slot_start>=%s
           AND slot_start<%s ORDER BY slot_start""",
-          (cutoff, datetime.combine(now.date()+timedelta(days=2), datetime.min.time())))
+          (cutoff, datetime.combine(now.date()+timedelta(days=2), datetime.min.time())
+           + timedelta(minutes=profile.workday_anchor)))
         rows = list(cur.fetchall())
         if not rows:
             raise RuntimeError("HP_SCHEDULE_NO_SLOTS")
@@ -360,8 +360,11 @@ def persist_independent_hp_schedule(db, now, cutoff, options, schedule_id, recor
               schedule_id=VALUES(schedule_id),heat_enabled=VALUES(heat_enabled),
               dhw_enabled=1,created_at=NOW(6),reason_json=VALUES(reason_json)""",
               (row['slot_start'], schedule_id, i in selected, json.dumps({
-                  'source':'INDEPENDENT_COMFORT', 'shortfalls':context['hp_shortfalls']}, default=str)))
+                  'source': 'INDEPENDENT_COMFORT', 'season': profile.season,
+                  'mode': profile.mode, 'profile_key': profile.key(),
+                  'shortfalls': context['hp_shortfalls']}, default=str)))
         cur.execute("DELETE FROM ems_gpt_hp_schedule WHERE slot_start<%s", (now-timedelta(days=7),))
     return dict(schedule_id=schedule_id, status='COMMITTED', rows=len(rows),
                 heat_slots=len(selected), dhw_enabled=True,
+                season=profile.season, mode=profile.mode, profile_key=profile.key(),
                 shortfalls=context['hp_shortfalls'])

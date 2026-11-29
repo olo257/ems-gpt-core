@@ -1,5 +1,27 @@
 # EMS-GPT Core — kanoniczny kontrakt RCE, planera i SOC
 
+## Zasilanie domu bez rozładowania baterii
+
+Planer porównuje cenę zakupu sieciowego z kosztem oddania 1 kWh AC ze
+zmagazynowanej energii. Bateria ma ważoną wycenę energii z zakupów według
+ceny zakupu i energii PV według utraconego dodatniego przychodu z eksportu.
+Obliczenie uwzględnia sprawność ładowania i rozładowania. Niezidentyfikowanej
+energii w baterii nie przypisuje się kosztu zakupu. Inwentaryzacja pochodzi
+z zamkniętych, zmierzonych slotów i jest wyrównywana do SOC.
+
+Przy niższej cenie sieci i wykonalnym bilansie planer powtarza obliczenia
+z blokadą rozładowania w wybranych kwadransach, a potem ponownie weryfikuje
+wycenę użytej trajektorii. `GRID_FEED` oznacza bezpośrednie zasilanie
+odbiorów, również poza BUY. Ładowanie z sieci nadal wymaga BUY, a eksport
+energii z baterii w kwadransie GRID_FEED jest blokowany. PV w pierwszej
+kolejności pokrywa zapotrzebowanie odbiorów.
+
+Wykonawca LIVE ustawia dla bieżącego kwadransa 100% w aktywnym programie
+TOU przy wyłączonym ładowaniu z sieci i wyłączonej sprzedaży baterii.
+Po wyjściu z reguły przywraca bazowe ustawienia TOU albo realizuje
+kolejną opublikowaną akcję. Kontrola Observer odróżnia dozwolony import
+na zmierzone zapotrzebowanie domu od nadmiarowego importu poza BUY.
+
 ## Uzupełnienie od 0.40.81: wykonanie po błędzie przeliczenia
 
 Awaria planera lub PPD nie unieważnia automatycznie wcześniej zatwierdzonego
@@ -568,27 +590,24 @@ telemetrii, aktualnego zaakceptowanego planu i spełnionych bram bezpieczeństwa
 
 - Każdy przebieg inicjuje `heat_pump_window=0`; nie wolno kopiować wartości z
   poprzedniego opublikowanego planu.
-- Próg pochodzi wyłącznie z konfiguracji panelu
-  `night_heating_threshold_c`. Core nie oczekuje helpera HA z progiem.
-- Kwalifikacja wymaga co najmniej 3 rzeczywistych zapisów temperatury ogrodu
-  z okresu 00:00–06:00 i minimum ściśle niższego od progu. Mniejsza liczba
-  zapisów oraz wartość równa progowi lub wyższa blokują ogrzewanie. Prognoza
-  `weather.dom` nie jest źródłem tej decyzji.
-- Ogrzewanie startuje od pierwszego dostępnego slotu około 07:00, po porannym
-  `SELL`. Planer preferuje wczesny start. Do 19:00 układa zwykły harmonogram;
-  gdy brakuje godzin, może wykorzystać sloty do 20:00. Wieczorne `SELL` nie
-  zatrzymuje HP; podczas pracy HP sprzedaż energii z baterii jest zablokowana.
-  Reguła obowiązuje w dni robocze i weekend.
-- `hp_min_heating_hours` jest celem pełnego ogrzewania, niezależnym od SOC
-  i ilości ładowania. Planer wybiera maksymalny wykonalny harmonogram HP i
-  nigdy nie przerywa przez niego własnego przebiegu; niewykonalna część jest
-  raportowana jako ostrzeżenie, a plan pozostaje publikowalny.
-- Nocne BUY ma zgromadzić rezerwę na prognozowane obciążenie HP od 07:00 do
-  pierwszego późniejszego dziennego BUY. Rezerwę wylicza się z HP po odjęciu
-  nadwyżki PV ponad obciążenie domu i z uwzględnieniem sprawności oraz bufora.
-  Można rozszerzyć istniejącą ekonomiczną dolinę BUY, ale nie wolno otwierać
-  importu w SELL ani NEUTRAL; brak nocnego BUY lub pojemności jest raportowany,
-  bez blokowania planera.
+- Aktywny profil sezonowy z panelu wyznacza tryb HP, opcjonalny próg
+  rzeczywistej temperatury ogrodu, okno i wymaganą liczbę odczytów,
+  okna pracy oraz czasy cykli i przerw. Przy kwalifikacji temperaturowej
+  grzanie wymaga odczytów poniżej progu, a chłodzenie powyżej progu.
+- Wiosna/jesień zachowuje wyjściowe nastawy dotychczasowego planera.
+  Zima domyślnie obejmuje 24 h w trybie Heat+DHW. Lato domyślnie pracuje
+  w DHW only i oferuje Cool+DHW w konfigurowalnych oknach. Poza nimi
+  obowiązuje DHW only. Sezon jest wybierany ręcznie w panelu.
+- Optymalizator zachowuje rzeczywistą kolejność kwadransów między oknami.
+  Przy oknie przez północ pełny cykl jest planowany w ramach jednej doby
+  pracy. Zbyt mała dostępność okien powoduje raport brakujących godzin
+  i zachowanie najlepszego wykonalnego harmonogramu.
+- Niezależny harmonogram jest zapisywany przed walidacją rynku i energii.
+  Optymalizator SOC uwzględnia dokładnie sloty zapisane przez harmonogram.
+  Tryb HP dla wykonawcy pochodzi z tego samego zapisu slotu. Chłodzenie
+  jest odjęte z uczonego obciążenia domu i doliczane tylko dla zaplanowanego
+  Cool+DHW. Dla starszej zachowanej prognozy o nieznanym składzie planer
+  nie dolicza powtórnie chłodzenia i zapisuje ostrzeżenie.
 - `BUY` nie wyznacza granic okna HP. HP może pracować w slocie `SELL`,
   ponieważ jest procesem krytycznym; w takim slocie planer blokuje
   `SELL_BAT`, a `SELL_PV` może wykorzystać wyłącznie nadwyżkę PV po load
@@ -660,7 +679,7 @@ Każda zmiana planera musi obejmować co najmniej:
 - zakończenie obliczeń przed granicą kolejnego slotu;
 - wyzerowanie odziedziczonego `heat_pump_window` na początku przebiegu;
 - HP wyłączone przy niepełnej prognozie i temperaturze równej progowi;
-- brak HP przed 07:00 i po 20:00; brak `SELL_BAT` w slotach aktywnego HP;
+- HP mieści się w oknach aktywnego profilu, także w oknie 24 h lub przez północ; brak `SELL_BAT` w slotach aktywnego HP;
 - publikację cen jednego slotu wyłącznie do dwóch kanonicznych helperów.
 
 

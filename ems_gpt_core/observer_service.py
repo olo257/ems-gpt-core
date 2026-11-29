@@ -1,6 +1,8 @@
 """Read-only EMS Observer service."""
 from __future__ import annotations
 
+from battery_supply_policy import GRID_FEED
+
 import json
 import uuid
 from collections import defaultdict
@@ -88,9 +90,17 @@ def audit_operational_rows(history_rows, future_rows, *, options, incident_rows=
             zero_price[:12])
 
     threshold_kwh = max(0.0, float(options.get("technical_flow_threshold_kwh", 0.05)))
+    def unauthorized_grid_kwh(row):
+        imported = _number(row.get("actual_buy_kwh"), 0) or 0
+        load = _number(row.get("actual_load_kwh"))
+        pv = _number(row.get("actual_pv_total_kwh"))
+        if row.get("grid_policy_planned") == GRID_FEED and load is not None and pv is not None:
+            return max(0.0, imported - max(0.0, load - pv))
+        return imported
+
     off_window_buys = [row for row in incident_rows
                        if str(row.get("market_window") or "").upper() != "BUY"
-                       and (_number(row.get("actual_buy_kwh"), 0) or 0) > threshold_kwh]
+                       and unauthorized_grid_kwh(row) > threshold_kwh]
     if off_window_buys:
         add("import_outside_buy_window", len(off_window_buys), threshold_kwh, "CRITICAL",
             "Zweryfikuj import energii z sieci poza oknem BUY; wartości poniżej progu technicznego są pomijane.",
@@ -265,7 +275,7 @@ def run_ai_observer(source_ref: str | None = None, *, options, db, create_todo, 
                 previous_watermark = (previous_prompt or {}).get("analysis_scope", {}).get("history_watermark")
             except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
                 previous_watermark = None
-        cur.execute("""SELECT s.slot_start,s.actual_recorded_at,s.market_window,s.price_sell_pln_kwh,
+        cur.execute("""SELECT s.slot_start,s.actual_recorded_at,s.market_window,s.grid_policy_planned,s.price_sell_pln_kwh,
           s.forecast_pv1_kwh,s.forecast_pv2_kwh,s.forecast_pv_total_kwh,s.actual_pv1_kwh,
           s.actual_pv2_kwh,s.actual_pv_total_kwh,s.forecast_load_kwh,s.actual_load_kwh,
           s.planned_buy_kwh,s.actual_buy_kwh,s.planned_sell_kwh,s.actual_sell_kwh,

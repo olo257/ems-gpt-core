@@ -9,6 +9,7 @@ from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Callable
 
+from battery_supply_policy import GRID_FEED, observed_inventory
 from planner_diagnostics_service import PlannerTrace, persist_trace
 from planner_policy_service import solve_buy_policy
 from ingestion_service import original_rce_windows
@@ -108,6 +109,8 @@ def build_planner(a: PlannerAdapters):
 
         def policy_budget_check(stage):
             elapsed = monotonic_clock.monotonic()-started_monotonic
+            if stage.startswith("ECONOMIC_GRID_FEED") and elapsed > planning_budget - 12:
+                raise RuntimeError("GRID_FEED_BUDGET_EXHAUSTED_KEEP_BASELINE")
             if stage in ('OPTIONAL_SALE','SALE_CONTRACT') and elapsed > planning_budget-10:
                 raise RuntimeError('OPTIONAL_SALE_BUDGET_EXHAUSTED_KEEP_BASELINE')
             if elapsed > planning_budget:
@@ -262,22 +265,27 @@ def build_planner(a: PlannerAdapters):
             ensure_deadline("WINDOWS")
             cur.execute("SELECT * FROM ems_gpt_plan_stage_rows WHERE run_id=%s ORDER BY slot_start", (run_id,))
             rows = list(cur.fetchall())
+            hp_schedule = attempt.get("hp_schedule") or {}
+            committed_hp_windows = None
+            if hp_schedule.get("status") == "COMMITTED":
+                cur.execute("SELECT slot_start,heat_enabled FROM ems_gpt_hp_schedule WHERE slot_start>=%s", (cutoff,))
+                committed_hp_windows = {row['slot_start'] for row in cur.fetchall() if strict_database_bool(row['heat_enabled'], 'heat_enabled')}
             hp_context = prepare_heat_pump_plan(
-                cur, source, rows, now, cutoff, OPTIONS, run_id, record_event)
+                cur, source, rows, now, cutoff, attempt["hp_options"], run_id, record_event,
+                committed_hp_windows=committed_hp_windows)
             dhw_profile = hp_context["dhw_profile"]
             hp_fallback_kw = hp_context["hp_fallback_kw"]
             planned_hp_kw_by_day = hp_context["planned_hp_kw_by_day"]
             hp_selected_indices = hp_context["hp_selected_indices"]
-            if (attempt.get('hp_schedule') or {}).get('status') == 'COMMITTED':
-                cur.execute("SELECT slot_start,heat_enabled FROM ems_gpt_hp_schedule WHERE slot_start>=%s", (cutoff,))
-                hp_windows = {row['slot_start']: bool(row['heat_enabled']) for row in cur.fetchall()}
-                hp_selected_indices = {i for i, row in enumerate(rows) if hp_windows.get(row['slot_start'], False)}
-            hp_shortfalls = hp_context["hp_shortfalls"]
+            hp_shortfalls = (hp_schedule.get("shortfalls", hp_context["hp_shortfalls"])
+                             if committed_hp_windows is not None else hp_context["hp_shortfalls"])
             component_rows = hp_context["component_rows"]
             previous_loads = hp_context["previous_loads"]
             component_heat = hp_context["component_heat"]
 
             horizon_rows, sale_constraints, tou_by_index = [], [], []
+            hp_profile = hp_context.get("hp_profile")
+            uncertain_cooling_base = []
             for index, row in enumerate(rows):
                 work = dict(row)
                 # From this boundary onward the planner sees only real bools,
@@ -290,7 +298,8 @@ def build_planner(a: PlannerAdapters):
                 slot_time = row.get("slot_start_local") or row["slot_start"]
                 key = (0 if slot_time.weekday() < 5 else 1, slot_time.hour, slot_time.minute)
                 historical_dhw_kwh = max(0.0, dhw_profile.get(key, 0.0))
-                row_day = row.get("local_day") or row["slot_start"].date()
+                row_day = (hp_profile.workday(row["slot_start"]) if hp_profile
+                           else row.get("local_day") or row["slot_start"].date())
                 planned_heating_kwh = (planned_hp_kw_by_day.get(row_day, hp_fallback_kw) * 0.25
                                        if index in hp_selected_indices else 0.0)
                 component = component_rows.get(row["slot_start"]) or {}
@@ -301,9 +310,15 @@ def build_planner(a: PlannerAdapters):
                         planned_heating_kwh = component_heat[row["slot_start"]]
                     elif float(previous_loads.get(row["slot_start"]) or 0) > 0:
                         planned_heating_kwh = float(previous_loads[row["slot_start"]])
+                    if hp_profile and hp_profile.is_cooling:
+                        evidence = json.loads(component.get("evidence_json") or "{}")
+                        if evidence.get("cooling_free_base") is not True:
+                            # The preserved base may already include cooling.
+                            uncertain_cooling_base.append(str(row["slot_start"]))
+                            planned_heating_kwh = 0.0
                 # HP_DHW is already included in the consumption forecast.
-                # Only the separately planned HP_HEAT_DHW cycle is additional
-                # load for the battery/SOC energy balance.
+                # The committed conditioning window adds heating or cooling
+                # separately to the load used by the battery/SOC optimizer.
                 work["forecast_heat_pump_load_kwh"] = planned_heating_kwh
                 work["forecast_heat_pump_dhw_load_kwh"] = historical_dhw_kwh
                 cur.execute("""UPDATE ems_gpt_plan_stage_rows SET
@@ -321,6 +336,11 @@ def build_planner(a: PlannerAdapters):
                 sale_constraints.append(reserve if work["sale_window"] else 100.0)
                 if index in hp_selected_indices:
                     sale_constraints[-1] = 100.0
+            if uncertain_cooling_base:
+                record_event("cooling_load_attribution_unavailable", "planner", {
+                    "run_id": run_id, "slots": uncertain_cooling_base,
+                    "action": "PRESERVE_BASE_WITHOUT_ADDITIONAL_COOLING",
+                }, "WARNING")
             trace.add('HP_ENERGY_INPUT', 'OK', rows=horizon_rows,
                       selected_indices=hp_selected_indices, shortfalls=hp_shortfalls)
             planning_days = sorted({row.get("local_day") or row["slot_start"].date()
@@ -361,6 +381,17 @@ def build_planner(a: PlannerAdapters):
             safety_required_soc = [reserve] * len(horizon_rows)
             daily_required_soc, daily_close_indices = daily_close_soc_requirements(
                 horizon_rows, safety_required_soc, daily_terminal_soc)
+            cur.execute("""SELECT s.soc_end_pct,d.soc_start_pct,s.actual_pv_total_kwh,
+              s.actual_load_kwh,s.actual_pv_export_kwh,s.actual_buy_kwh,
+              s.actual_battery_charge_kwh,s.actual_battery_discharge_kwh,
+              s.price_buy_pln_kwh,s.price_sell_pln_kwh
+              FROM ems_gpt_slots s LEFT JOIN ems_gpt_core_execution_details d ON d.slot_start=s.slot_start
+              WHERE s.slot_start>=%s AND s.slot_start<%s AND s.actual_recorded_at IS NOT NULL
+                AND s.execution_reason LIKE 'CORE_TELEMETRY_%%'
+              ORDER BY s.slot_start""", (active_start - timedelta(days=28), active_start))
+            inventory = observed_inventory(list(cur.fetchall()), capacity_kwh=capacity,
+                                           initial_soc_pct=soc_now, eta_c=eta_c)
+            trace.add("BATTERY_INVENTORY_COST", "OK", **vars(inventory))
             policy = solve_buy_policy(horizon_rows,
                 initial_soc_pct=soc_now, capacity_kwh=capacity, reserve_pct=reserve,
                 eta_c=eta_c, eta_d=eta_d, degradation=degradation,
@@ -370,11 +401,18 @@ def build_planner(a: PlannerAdapters):
                 sale_floor_pcts=sale_constraints, max_grid_import_kw=max_grid_import_kw,
                 soc_step_pct=0.1, max_soc_pct=target_cap, trace=trace,
                 checkpoint=ensure_deadline, optimizer=solve_energy_horizon,
-                budget_check=policy_budget_check)
+                budget_check=policy_budget_check, initial_inventory=inventory)
             horizon_rows = policy['rows']
             optimization = policy['optimization']
             required_soc = policy['required']
             targets = policy['targets']
+            if policy.get("economic_grid_feed"):
+                record_event("economic_grid_feed_selected", "planner", {
+                    "run_id": run_id, "slots": {
+                        str(horizon_rows[i]["slot_start"]): detail
+                        for i, detail in policy["economic_grid_feed"].items()
+                    },
+                })
             deadline_targets = list(targets)
             optimized_floors = list(sale_constraints)
             target_due_indices = {i for i,f in enumerate(optimization['flows'])
@@ -540,7 +578,9 @@ def build_planner(a: PlannerAdapters):
                 paired_buy=buy>flow_threshold and any(float(previous["battery_sell_kwh"])>flow_threshold for previous in optimization["flows"][:i])
                 buy_purpose="POST_SALE_RECOVERY" if paired_buy else "FUTURE_LOAD_OR_SALE_PREPARATION" if buy>flow_threshold else "NONE"
                 no_sell_pv=sell_price<=0
-                grid_policy="BUY_ALLOWED" if buy>flow_threshold else ("NO_BUY" if sell_bat else "NEUTRAL")
+                grid_policy = ("BUY_ALLOWED" if buy > flow_threshold else
+                               GRID_FEED if item.get("economic_grid_feed") and buy <= 1e-6 else
+                               "NO_BUY" if sell_bat else "NEUTRAL")
                 export_policy="SELL_BAT" if sell_bat else ("NO_SELL_PV" if no_sell_pv else "NEUTRAL")
                 reason=(f"optimizer=FULL_HORIZON; horizon_slots={len(base)}; objective_pln={optimization['objective_pln']:.3f}; "
                         f"slot_cost_pln={item['slot_cost_pln']:.3f}; grid={grid_policy}; export={export_policy}; "
@@ -563,7 +603,7 @@ def build_planner(a: PlannerAdapters):
                    commitment["due"][i],commitment["source"][i],round(commitment["reserved_pv_kwh"][i],6),round(buy,6),
                    round(item["charge"],6),round(item["discharge"],6),round(item["sell"],6),
                    grid_policy,export_policy,
-                   int(bool(economics["eligible"])),int(sell_price>0.0),
+                   int(bool(economics["eligible"]) and not item.get("economic_grid_feed")),int(sell_price>0.0),
                    round(pv_to_bat,6),run_id,row["slot_start"]))
                 hp_window = i in hp_selected_indices
                 cur.execute("""UPDATE ems_gpt_plan_stage_rows SET heat_pump_window=%s
@@ -641,6 +681,7 @@ def build_planner(a: PlannerAdapters):
         }
         trace = PlannerTrace(attempt['attempt_id'])
         attempt['trace'] = trace
+        attempt['hp_options'] = dict(OPTIONS)
         result, failure = None, None
         try:
             # Separate connection/commit, including the active slot. This runs
@@ -648,7 +689,7 @@ def build_planner(a: PlannerAdapters):
             try:
                 attempt['hp_schedule'] = persist_independent_hp_schedule(
                     db, local_now().replace(tzinfo=None), slot_start().replace(tzinfo=None),
-                    OPTIONS, attempt['attempt_id'], record_event)
+                    attempt['hp_options'], attempt['attempt_id'], record_event)
                 trace.add('HP_COMFORT', 'OK', details=attempt['hp_schedule'])
             except Exception as hp_error:
                 attempt['hp_schedule'] = {'status': 'REFRESH_FAILED', 'error': str(hp_error)}

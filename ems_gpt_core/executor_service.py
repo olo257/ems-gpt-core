@@ -11,8 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from battery_supply_policy import GRID_FEED
 from config_service import deye_program_soc_baselines
 from executor_fallback_service import fallback_import_reason
+from hp_profile_service import (COOL_MODE, DEFAULT_MODE, DHW_MODE, HEAT_MODES, LEGACY_FIELDS,
+                                SEASON_KEY, SEASONS, hp_schedule_details, hp_settings, hp_value,
+                                validate_heating_profile)
 
 
 def scalar_number(value) -> float | None:
@@ -170,7 +174,8 @@ class ExecutorAdapters:
 
 
 def build_executor(a: ExecutorAdapters):
-    OPTIONS, OPERATIONAL_SETTINGS, CONFIG_SETTINGS = a.options, a.operational_settings, a.config_settings or {}
+    OPTIONS, OPERATIONAL_SETTINGS = a.options, a.operational_settings
+    CONFIG_SETTINGS = {**hp_settings(), **(a.config_settings or {})}
 
     process_script_keys = {
         "BATTERY_IMPORT": {"ON": "executor_battery_import_on_script", "OFF": "executor_battery_import_off_script"},
@@ -300,7 +305,7 @@ def build_executor(a: ExecutorAdapters):
             raise RuntimeError("TOU_CHARGING_WRITE_FAILED:" + ",".join(failed))
         return updates
 
-    def restore_program_targets(all_programs: bool = False) -> list[dict]:
+    def restore_program_targets(all_programs: bool = False, exclude_program=None) -> list[dict]:
         """Restore configured TOU targets; retain failed entries for retry."""
         restore = read_program_restore()
         if all_programs:
@@ -308,6 +313,9 @@ def build_executor(a: ExecutorAdapters):
         restored, pending = [], {}
         baselines = deye_program_soc_baselines(OPTIONS)
         for program_number in restore:
+            if program_number == str(exclude_program):
+                pending[program_number] = True
+                continue
             original = float(baselines[program_number])
             entity_id = f"number.inverter_program_{int(program_number)}_soc"
             response = ha_service_response("number", "set_value", {
@@ -322,7 +330,7 @@ def build_executor(a: ExecutorAdapters):
         write_program_restore(pending)
         return restored
 
-    def restore_program_targets_if_idle() -> list[dict]:
+    def restore_program_targets_if_idle(exclude_program=None) -> list[dict]:
         """Restore only after Deye confirms that neither grid charge nor export is active."""
         grid_state = ha_state("switch.inverter_battery_grid_charging") or {}
         mode_state = ha_state("select.inverter_work_mode") or {}
@@ -335,7 +343,39 @@ def build_executor(a: ExecutorAdapters):
         )
         if not (grid_off and export_off and program_grid_disabled):
             return []
-        return restore_program_targets()
+        return restore_program_targets(exclude_program=exclude_program)
+
+    def apply_economic_grid_feed(plan, now, current_slot):
+        """Keep the battery available while the current plan supplies only load from grid."""
+        grid = ha_state("switch.inverter_battery_grid_charging") or {}
+        mode = ha_state("select.inverter_work_mode") or {}
+        if grid.get("state") != "off" or mode.get("state") in (None, "unknown", "unavailable", "Export First"):
+            record_event("economic_grid_feed_blocked", "executor",
+                         {"slot_start": str(current_slot), "reason": "CHARGING_OR_EXPORT_NOT_CLEARED"},
+                         "WARNING")
+            return
+        try:
+            program = active_tou_program(now, tou_program_snapshot())
+            if not program:
+                raise RuntimeError("ACTIVE_TOU_PROGRAM_UNAVAILABLE")
+            program_id = int(program["program"])
+            charging = ha_state(f"select.inverter_program_{program_id}_charging") or {}
+            if charging.get("state") != "Disabled":
+                set_active_program_charging(now, "Disabled")
+            # Clear a previous TOU program at a boundary while leaving the
+            # current one in the existing restart-safe restore registry.
+            restore = read_program_restore()
+            old_programs = {key: pending for key, pending in restore.items() if key != str(program_id)}
+            if old_programs:
+                restore_program_targets_if_idle(exclude_program=program_id)
+            result = set_active_program_target(now, 100)
+            if not result.get("already_set"):
+                record_event("economic_grid_feed_applied", "executor", {
+                    **result, "slot_start": str(current_slot), "plan_run_id": plan.get("plan_run_id"),
+                })
+        except RuntimeError as exc:
+            record_event("economic_grid_feed_failed", "executor",
+                         {"slot_start": str(current_slot), "reason": str(exc)}, "ERROR")
 
     def apply_planned_tou_bridge_override(cur, now: datetime,
                                           current_slot: datetime) -> dict | None:
@@ -402,9 +442,15 @@ def build_executor(a: ExecutorAdapters):
     def settings_payload() -> dict:
         result = {key: {"value": float(OPTIONS[key]), "min": spec[0], "max": spec[1],
                         "step": 0.01, "type": "number", "label": spec[2], "group": spec[3]}
-                  for key, spec in OPERATIONAL_SETTINGS.items()}
+                  for key, spec in OPERATIONAL_SETTINGS.items()
+                  if key not in LEGACY_FIELDS.values()}
         for key, spec in CONFIG_SETTINGS.items():
-            result[key] = {**spec, "value": OPTIONS.get(key)}
+            value = OPTIONS.get(key)
+            if key == SEASON_KEY:
+                value = OPTIONS.get(key, "shoulder")
+            elif spec.get("hp_profile_field"):
+                value = hp_value(OPTIONS, *spec["hp_profile_field"])
+            result[key] = {**spec, "value": value}
         return result
     
     
@@ -456,6 +502,9 @@ def build_executor(a: ExecutorAdapters):
         except FileNotFoundError:
             pass
         candidate = {**OPTIONS, **current, **changed}
+        for season in SEASONS:
+            if SEASON_KEY in changed or any(key.startswith(f"hp_{season}_") for key in changed):
+                validate_heating_profile(candidate, season)
         history_weight_keys = (
             "soc_target_history_weight_7d_pct",
             "soc_target_history_weight_14d_pct",
@@ -728,6 +777,51 @@ def build_executor(a: ExecutorAdapters):
                 'WARNING' if reason else 'INFO')
         return staged
 
+    def stage_hp_comfort(cur, now, start, end, slot_id, dry_run):
+        # Comfort has its own committed schedule, independent of BUY/SELL.
+        cur.execute("""SELECT * FROM ems_gpt_hp_schedule
+          WHERE slot_start=%s LIMIT 1""", (start,))
+        hp = cur.fetchone() or {}
+        if 'heat_enabled' in hp:
+            cur.execute("""SELECT requested_state,override_id
+              FROM ems_gpt_core_process_overrides
+              WHERE process_name='HP_HEAT_DHW' AND status='ACTIVE'
+                AND valid_from<=%s AND valid_until>%s LIMIT 1""", (now, now))
+            override = cur.fetchone() or {}
+            requested = override.get('requested_state')
+            heat = (True if requested == 'FORCE_ON' else False
+                    if requested == 'FORCE_OFF' else database_bool(hp['heat_enabled'], 'heat_enabled'))
+            hp_decision = 'ON' if heat else 'OFF'
+            hp_version = str(hp['schedule_id'])+':'+hp_decision+':'+str(override.get('override_id') or 'AUTO')
+            hp_safety = {
+                'executor_enabled': True, 'dry_run': dry_run, 'connector_required': True,
+                'soc_programs_1_6_write_allowed': False, 'soc_restore_required': False,
+                'independent_hp': True, 'override_id': override.get('override_id'),
+            }
+            hp['effective_heat'] = heat and hp_schedule_details(hp).get("mode") != DHW_MODE
+            cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
+              acknowledgement_json=%s WHERE slot_start=%s
+              AND process_name='HP_HEAT_DHW' AND status='READY_FOR_CONNECTOR'
+              AND plan_version<>%s""",
+              (json.dumps({'reason':'INDEPENDENT_HP_SCHEDULE'}), start, hp_version))
+            cur.execute("""INSERT IGNORE INTO ems_gpt_core_commands
+              (command_id,slot_start,slot_id,process_name,decision,plan_version,
+               created_at,expires_at,source,status,safety_json)
+              VALUES(%s,%s,%s,'HP_HEAT_DHW',%s,%s,NOW(6),%s,'HP_COMFORT',%s,%s)""",
+              (str(uuid.uuid4()), start, slot_id, hp_decision,
+               hp_version,
+               end, 'DRY_RUN' if dry_run else 'READY_FOR_CONNECTOR', json.dumps(hp_safety)))
+            return max(0, int(cur.rowcount)), hp
+        cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
+          acknowledgement_json=%s WHERE slot_start=%s
+          AND process_name='HP_HEAT_DHW' AND status='READY_FOR_CONNECTOR'""",
+          (json.dumps({'reason':'HP_SCHEDULE_MISSING_PRESERVE_STATE'}), start))
+        record_event('hp_independent_schedule_missing', 'executor', {
+            'slot_start':str(start), 'action':'PRESERVE_DEVICE_STATE',
+            'dhw':'NOT_DISABLED'}, 'ERROR')
+        return 0, hp
+
+
     def stage_executor_commands() -> dict:
         """Build auditable commands; never call HA unless the guarded executor is explicitly enabled."""
         if not bool(OPTIONS.get("executor_enabled", False)):
@@ -786,44 +880,8 @@ def build_executor(a: ExecutorAdapters):
                        "DRY_RUN" if dry_run else "READY_FOR_CONNECTOR", safety))
                     staged += max(0, int(cur.rowcount))
                 staged += stage_fallback_battery(cur,now,start,slot_id,dry_run,planner_failure)
-                # Comfort has its own committed schedule, independent of BUY/SELL.
-                cur.execute("""SELECT * FROM ems_gpt_hp_schedule
-                  WHERE slot_start=%s LIMIT 1""", (start,))
-                hp = cur.fetchone() or {}
-                if 'heat_enabled' in hp:
-                    cur.execute("""SELECT requested_state,override_id
-                      FROM ems_gpt_core_process_overrides
-                      WHERE process_name='HP_HEAT_DHW' AND status='ACTIVE'
-                        AND valid_from<=%s AND valid_until>%s LIMIT 1""", (now, now))
-                    override = cur.fetchone() or {}
-                    requested = override.get('requested_state')
-                    heat = (True if requested == 'FORCE_ON' else False
-                            if requested == 'FORCE_OFF' else database_bool(hp['heat_enabled'], 'heat_enabled'))
-                    hp_decision = 'ON' if heat else 'OFF'
-                    hp_version = str(hp['schedule_id'])+':'+hp_decision+':'+str(override.get('override_id') or 'AUTO')
-                    hp_safety = json.loads(safety)
-                    hp_safety.update(independent_hp=True, override_id=override.get('override_id'))
-                    cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
-                      acknowledgement_json=%s WHERE slot_start=%s
-                      AND process_name='HP_HEAT_DHW' AND status='READY_FOR_CONNECTOR'
-                      AND plan_version<>%s""",
-                      (json.dumps({'reason':'INDEPENDENT_HP_SCHEDULE'}), start, hp_version))
-                    cur.execute("""INSERT IGNORE INTO ems_gpt_core_commands
-                      (command_id,slot_start,slot_id,process_name,decision,plan_version,
-                       created_at,expires_at,source,status,safety_json)
-                      VALUES(%s,%s,%s,'HP_HEAT_DHW',%s,%s,NOW(6),%s,'HP_COMFORT',%s,%s)""",
-                      (str(uuid.uuid4()), start, slot_id, hp_decision,
-                       hp_version,
-                       end, 'DRY_RUN' if dry_run else 'READY_FOR_CONNECTOR', json.dumps(hp_safety)))
-                    staged += max(0, int(cur.rowcount))
-                else:
-                    cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
-                      acknowledgement_json=%s WHERE slot_start=%s
-                      AND process_name='HP_HEAT_DHW' AND status='READY_FOR_CONNECTOR'""",
-                      (json.dumps({'reason':'HP_SCHEDULE_MISSING_PRESERVE_STATE'}), start))
-                    record_event('hp_independent_schedule_missing', 'executor', {
-                        'slot_start':str(start), 'action':'PRESERVE_DEVICE_STATE',
-                        'dhw':'NOT_DISABLED'}, 'ERROR')
+                hp_staged, hp = stage_hp_comfort(cur, now, start, end, slot_id, dry_run)
+                staged += hp_staged
                 state = "DRY_RUN" if dry_run else "LIVE"
                 with LOCK:
                     STATE["executor"] = state
@@ -843,8 +901,22 @@ def build_executor(a: ExecutorAdapters):
             cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
               acknowledgement_json=%s
               WHERE slot_start=%s AND source IN ('PLANNER_FAIL_SAFE','HP_COMFORT','PLAN_FALLBACK')
-                AND status='READY_FOR_CONNECTOR'""",
-              (json.dumps({"reason": "PLANNER_RECOVERED_BEFORE_DISPATCH"}), start))
+                AND status='READY_FOR_CONNECTOR'
+                AND (source<>'HP_COMFORT' OR %s=0)""",
+              (json.dumps({"reason": "PLANNER_RECOVERED_BEFORE_DISPATCH"}), start,
+               int(SEASON_KEY in OPTIONS)))
+            seasonal_hp = {}
+            if SEASON_KEY in OPTIONS:
+                cur.execute("SELECT slot_id FROM ems_gpt_slots WHERE slot_start=%s LIMIT 1", (start,))
+                slot = cur.fetchone() or {}
+                if slot.get("slot_id"):
+                    hp_staged, seasonal_hp = stage_hp_comfort(cur, now, start, end, slot["slot_id"], dry_run)
+                    staged += hp_staged
+            if seasonal_hp.get("effective_heat"):
+                cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
+                  acknowledgement_json=%s WHERE slot_start=%s AND process_name='SELL_BAT'
+                    AND decision='ON' AND status='READY_FOR_CONNECTOR'""",
+                  (json.dumps({"reason": "HP_COMFORT_PRIORITY"}), start))
             cur.execute("""SELECT d.*,s.heat_pump_window planner_heat_pump_window,
               COALESCE(s.soc_charge_target_pct,s.soc_target_pct) runtime_soc_target_pct,
               o.requested_state,o.override_id FROM ems_gpt_core_process_decisions d
@@ -886,6 +958,8 @@ def build_executor(a: ExecutorAdapters):
                 hysteresis_ratio=float(OPTIONS.get("pv_flexible_hysteresis_ratio", 0.80)),
             )
             for row in decision_rows:
+                if row["process_name"] == "HP_HEAT_DHW" and SEASON_KEY in OPTIONS:
+                    continue  # Seasonal execution follows the independent comfort schedule.
                 if row["process_name"] == "SELL_PV":
                     # Informational PPD decision. Surplus PV follows the
                     # inverter's native export path and has no HA script.
@@ -907,11 +981,14 @@ def build_executor(a: ExecutorAdapters):
                     planned_on = bool(runtime_flexible["pv_ev"])
                 effective_on = (True if requested == "FORCE_ON" else
                                 False if requested == "FORCE_OFF" else planned_on)
-                decision = "ON" if effective_on else "OFF"
+                heat_priority = row["process_name"] == "SELL_BAT" and seasonal_hp.get("effective_heat")
+                decision = "ON" if effective_on and not heat_priority else "OFF"
                 source = "OVERRIDE" if requested else "PLAN"
                 command_id = str(uuid.uuid4())
                 plan_version = (str(row["plan_run_id"]) + ":" + str(row.get("ppd_run_id") or "NO_PPD") + ":"
                                 + str(OPTIONS.get("_process_control_revision") or "base"))
+                if heat_priority:
+                    plan_version = f"HP_PRIORITY:{str(seasonal_hp['schedule_id'])[:20]}:{str(row['plan_run_id'])[:20]}"
                 if row["process_name"] in {"PV_CWU", "PV_EV"} and requested is None:
                     # Allow one live ON and one live OFF transition per slot and
                     # plan version without emitting duplicate commands each minute.
@@ -1042,7 +1119,7 @@ def build_executor(a: ExecutorAdapters):
             record_event("battery_import_reconcile_failed", "executor", details, "ERROR")
 
     def dispatch_ready_commands() -> dict:
-        """Fail-closed HA adapter. It can only invoke explicitly mapped script entities."""
+        """Dispatch mapped scripts and approved Panasonic operating modes."""
         if not bool(OPTIONS.get("executor_enabled", False)) or bool(OPTIONS.get("executor_dry_run", True)):
             return {"status": "DISABLED_OR_DRY_RUN", "dispatched": 0}
         if OPTIONS.get("executor_activation_ack") != "EMS_CONNECTOR_ACCEPTED":
@@ -1068,12 +1145,13 @@ def build_executor(a: ExecutorAdapters):
                     cur.execute("UPDATE ems_gpt_core_commands SET status='FAILED',acknowledgement_json=%s WHERE command_id=%s",
                                 (json.dumps({"reason": "BATTERY_OFF_FAILED"}), command["command_id"]))
                     continue
+                hp_mode = DEFAULT_MODE
                 if command["process_name"] == "HP_HEAT_DHW" and command["decision"] == "ON":
                     if command.get('source') == 'HP_COMFORT':
                         cur.execute("""SELECT CASE
                           WHEN o.requested_state='FORCE_ON' THEN 1
                           WHEN o.requested_state='FORCE_OFF' THEN 0
-                          ELSE h.heat_enabled END heat_pump_window
+                          ELSE h.heat_enabled END heat_pump_window, h.reason_json
                           FROM ems_gpt_hp_schedule h
                           LEFT JOIN ems_gpt_core_process_overrides o
                             ON o.process_name='HP_HEAT_DHW' AND o.status='ACTIVE'
@@ -1081,10 +1159,12 @@ def build_executor(a: ExecutorAdapters):
                           WHERE h.slot_start=%s LIMIT 1""",
                           (now, now, current_slot))
                     else:
-                        cur.execute("""SELECT heat_pump_window FROM ems_gpt_slots
-                          WHERE slot_start=%s AND plan_stage='PUBLISHED' LIMIT 1""",
+                        cur.execute("""SELECT s.heat_pump_window,h.reason_json FROM ems_gpt_slots s
+                          LEFT JOIN ems_gpt_hp_schedule h ON h.slot_start=s.slot_start
+                          WHERE s.slot_start=%s AND s.plan_stage='PUBLISHED' LIMIT 1""",
                           (current_slot,))
                     hp_plan = cur.fetchone() or {}
+                    hp_mode = hp_schedule_details(hp_plan).get("mode", DEFAULT_MODE)
                     if not database_bool(hp_plan.get("heat_pump_window"), "heat_pump_window"):
                         cur.execute("""UPDATE ems_gpt_core_commands SET status='REJECTED',
                           acknowledgement_json=%s WHERE command_id=%s""",
@@ -1106,12 +1186,14 @@ def build_executor(a: ExecutorAdapters):
                     continue
                 if command["process_name"] == "SELL_BAT" and command["decision"] == "ON":
                     live_soc = number(ha_state("sensor.inverter_battery"))
-                    cur.execute("""SELECT soc_floor_pct FROM ems_gpt_slots
+                    cur.execute("""SELECT soc_floor_pct,grid_policy_planned FROM ems_gpt_slots
                       WHERE slot_start=%s LIMIT 1""", (current_slot,))
                     floor_row = cur.fetchone() or {}
                     plan_floor = scalar_number(floor_row.get("soc_floor_pct"))
-                    if live_soc is None or plan_floor is None or live_soc <= plan_floor + 0.01:
-                        reason = ("PLAN_FLOOR_UNAVAILABLE" if live_soc is None or plan_floor is None else
+                    grid_feed = floor_row.get("grid_policy_planned") == GRID_FEED
+                    if grid_feed or live_soc is None or plan_floor is None or live_soc <= plan_floor + 0.01:
+                        reason = ("ECONOMIC_GRID_FEED" if grid_feed else
+                                  "PLAN_FLOOR_UNAVAILABLE" if live_soc is None or plan_floor is None else
                                   f"PLAN_FLOOR_BLOCK: soc_floor={plan_floor:.2f}%")
                         off_entity = process_map.get("OFF")
                         safe_response = ha_service_response("script", "turn_on", {"entity_id": off_entity}) \
@@ -1215,7 +1297,21 @@ def build_executor(a: ExecutorAdapters):
                         continue
                 # Calling the named script waits for its sequence to finish;
                 # script.turn_on only schedules it and permits ON/OFF races.
-                response = ha_service_response("script", entity_id.split(".", 1)[1], {})
+                # Alternate modes require the Panasonic selector itself. The
+                # default mode still uses the existing mapped ON/OFF scripts.
+                if command["process_name"] == "HP_HEAT_DHW" and hp_mode != DEFAULT_MODE:
+                    if hp_mode not in (*HEAT_MODES, DHW_MODE, COOL_MODE):
+                        response = None
+                    else:
+                        entity_id = "select.panasonic_heat_pump_main_operating_mode_state"
+                        response = ha_service_response("select", "select_option",
+                                                       {"entity_id": entity_id, "option": hp_mode})
+                        if response is not None:
+                            response = ha_service_response("switch", "turn_on", {
+                                "entity_id": "switch.panasonic_heat_pump_main_heatpump_state",
+                            })
+                else:
+                    response = ha_service_response("script", entity_id.split(".", 1)[1], {})
                 if response is None:
                     if command["decision"] == "OFF" and command["process_name"] in {"BATTERY_IMPORT", "SELL_BAT"}:
                         battery_off_failed = True
@@ -1254,7 +1350,8 @@ def build_executor(a: ExecutorAdapters):
             # Scripts are binary for the duration of a slot. Re-check the live
             # SOC every scheduler minute so a partial final slot stops at the
             # quantitative SOC endpoint produced by PPD.
-            cur.execute("""SELECT soc_end_plan_pct,soc_charge_target_pct,soc_target_pct
+            cur.execute("""SELECT soc_end_plan_pct,soc_charge_target_pct,soc_target_pct,
+              grid_policy_planned,plan_stage,plan_run_id,planned_buy_kwh,planned_sell_kwh
               FROM ems_gpt_slots
               WHERE slot_start=%s LIMIT 1""", (current_slot,))
             plan = cur.fetchone() or {}
@@ -1318,7 +1415,13 @@ def build_executor(a: ExecutorAdapters):
             # Outside active BUY/SELL, programs 5/6 may follow the published
             # native-load trajectory only when a near same-day BUY and the
             # protected daily close are both present in the same plan version.
-            apply_planned_tou_bridge_override(cur, now, current_slot)
+            if (plan.get("grid_policy_planned") == GRID_FEED
+                    and plan.get("plan_stage") == "PUBLISHED" and plan.get("plan_run_id")
+                    and all(scalar_number(plan.get(key)) == 0.0
+                            for key in ("planned_buy_kwh", "planned_sell_kwh"))):
+                apply_economic_grid_feed(plan, now, current_slot)
+            else:
+                apply_planned_tou_bridge_override(cur, now, current_slot)
         return {"status": "DISPATCHED", "dispatched": dispatched}
     
     

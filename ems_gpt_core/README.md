@@ -1,6 +1,6 @@
 # EMS-GPT Core
 
-Wersja wydania: **0.40.88**.
+Wersja wydania: **0.40.89**.
 
 Dokumenty obowiązujące:
 
@@ -19,6 +19,9 @@ Najważniejsze reguły wykonawcze:
   obowiązuje kolejność CWU → EV → sprzedaż PV przy cenie dodatniej → curtailment;
 - `PV_CWU` i `PV_EV` są poza load i poza targetem SOC; w trybie `AUTO`
   wymagają świeżej telemetrii, osiągniętego targetu i rzeczywistej nadwyżki PV;
+- aktywny profil sezonowy HP określa okna ogrzewania lub chłodzenia;
+- `GRID_FEED` zasila odbiory bez rozładowania baterii, gdy cena sieci
+  jest niższa od kosztu energii dostępnej z baterii po stratach;
 - sprzedaż baterii wymaga dodatniej ceny sprzedaży oraz dodatniego wyniku
   ekonomicznego pełnego wariantu planu;
 - PPD publikuje osobno `SELL_BAT` i `SELL_PV`; niedodatnia cena eksportu

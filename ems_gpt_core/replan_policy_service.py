@@ -1,6 +1,8 @@
 """Cheap event checks; full optimization runs only at market boundaries or faults."""
 from __future__ import annotations
 
+from hp_profile_service import DHW_MODE, SEASON_KEY, heating_profile, hp_schedule_details, temperature_counts
+
 import math
 from datetime import datetime, timedelta
 from typing import Callable
@@ -100,9 +102,11 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if delta >= float(options.get("replan_forecast_change_kwh", 1.)) and delta >= baseline*float(
                 options.get("replan_forecast_change_fraction", .2)):
             reasons.append(key.upper()+"_FORECAST_CHANGED")
-    if any(int(r.get("below_now") or 0) >= 3 and int(r.get("below_at_publication") or 0) < 3
-           for r in heating_counts):
-        reasons.append("HP_HEATING_QUALIFIED")
+    profile = heating_profile(options)
+    minimum = profile.temperature_samples
+    if any(int(r.get("qualifying_now") or 0) >= minimum
+           and int(r.get("qualifying_at_publication") or 0) < minimum for r in heating_counts):
+        reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
             "forecast_changes_kwh": changes, "buy_completion": buy_check}
 
@@ -132,19 +136,17 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
           WHERE p.plan_published=1 AND p.slot_start>=%s AND p.slot_start<%s""",
           (start+step, start+timedelta(hours=6)))
         forecasts = list(cur.fetchall())
-        # Same actual-temperature qualification and local evening/day mapping as
-        # prepare_heat_pump_plan. No HP optimization runs in this monitor.
-        cur.execute("""SELECT DATE(slot_start + INTERVAL 5 HOUR) heating_day,
-          SUM(CASE WHEN actual_temperature_c < %s THEN 1 ELSE 0 END) below_now,
-          SUM(CASE WHEN actual_temperature_c < %s AND actual_recorded_at<=%s THEN 1 ELSE 0 END) below_at_publication
-          FROM ems_gpt_slots
-          WHERE DATE(slot_start + INTERVAL 5 HOUR) BETWEEN %s AND %s
-            AND (TIME(slot_start)>='19:00:00' OR TIME(slot_start)<'06:00:00')
-            AND slot_start<=%s AND actual_temperature_c IS NOT NULL
-          GROUP BY DATE(slot_start + INTERVAL 5 HOUR)""",
-          (float(options.get("night_heating_threshold_c", 10.)),
-           float(options.get("night_heating_threshold_c", 10.)), publication,
-           start.date(), (start+timedelta(days=1)).date(), now))
-        heating = list(cur.fetchall())
-    return replan_reasons(clock, current_slot, last_published_at, rows, sample,
-                          forecasts, heating, options, recovered, planner_failed)
+        profile = heating_profile(options)
+        days = (start.date(), (start + timedelta(days=1)).date())
+        heating = (temperature_counts(cur, profile, days, now, publication)
+                   if profile.temperature_enabled and profile.hours and profile.mode != DHW_MODE else {})
+        profile_changed = False
+        if SEASON_KEY in options:
+            cur.execute("SELECT reason_json FROM ems_gpt_hp_schedule WHERE slot_start=%s", (start,))
+            schedule = hp_schedule_details(cur.fetchone() or {})
+            profile_changed = schedule.get("profile_key") != profile.key()
+    report = replan_reasons(clock, current_slot, last_published_at, rows, sample,
+                            forecasts, list(heating.values()), options, recovered, planner_failed)
+    if profile_changed:
+        report["reasons"].append("HP_SETTINGS_CHANGED")
+    return report

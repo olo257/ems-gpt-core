@@ -53,7 +53,7 @@ def generate_diagnostic_report(trigger_name: str = "scheduled", *, options, db, 
                                if cutoff <= item["slot_start_local"] < horizon_end)
         add("planner_horizon", int(horizon["n"] or 0) >= expected_horizon, int(horizon["n"] or 0), f">={expected_horizon}")
         add("pse_prices", int(horizon["prices"] or 0) >= expected_horizon, int(horizon["prices"] or 0), f">={expected_horizon}")
-        cur.execute("""SELECT slot_start,forecast_pv_total_kwh,forecast_load_kwh,
+        cur.execute("""SELECT slot_start,forecast_pv_total_kwh,forecast_load_kwh,grid_policy_planned,
           forecast_heat_pump_load_kwh,planned_battery_discharge_kwh,planned_buy_kwh,
           planned_battery_charge_kwh,planned_sell_kwh,planned_pv_to_bat_kwh,
           planned_pv_to_cwu_kwh,planned_pv_to_ev_kwh,planned_pv_export_kwh,

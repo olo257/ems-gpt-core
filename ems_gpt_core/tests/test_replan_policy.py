@@ -100,9 +100,9 @@ class ReplanPolicyTests(unittest.TestCase):
 
     def test_hp_third_reading_triggers_without_waiting_for_buy(self):
         self.assertIn('HP_HEATING_QUALIFIED',self.check(heating=[dict(
-            below_now=3,below_at_publication=2)])['reasons'])
+            qualifying_now=3,qualifying_at_publication=2)])['reasons'])
         self.assertNotIn('HP_HEATING_QUALIFIED',self.check(heating=[dict(
-            below_now=4,below_at_publication=3)])['reasons'])
+            qualifying_now=4,qualifying_at_publication=3)])['reasons'])
 
     def test_buy_end_checks_battery_execution_and_soc_and_replans_only_shortfall(self):
         previous=self.row(-15,'BUY',planned_battery_charge_kwh=1.2,actual_battery_charge_kwh=.6,
@@ -151,7 +151,10 @@ class ReplanPolicyTests(unittest.TestCase):
         report=inspect_replan_inputs(lambda:conn,self.start+timedelta(minutes=2),self.start,self.published,{})
         self.assertEqual(report['reasons'],['BEFORE_BUY'])
         self.assertIn('s.run_id=p.plan_run_id',cursor.queries[2][0])
-        self.assertEqual(cursor.queries[3][1][2],self.published)
+        self.assertEqual(cursor.queries[3][1][0], self.published)
+        self.assertEqual(cursor.queries[3][1][1:3],
+                         (self.start.replace(hour=19, minute=0) - timedelta(days=1),
+                          self.start.replace(hour=6, minute=0)))
         self.assertIn('actual_recorded_at<=%s',cursor.queries[3][0])
 
 
