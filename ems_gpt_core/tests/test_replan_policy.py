@@ -151,7 +151,10 @@ class ReplanPolicyTests(unittest.TestCase):
         report=inspect_replan_inputs(lambda:conn,self.start+timedelta(minutes=2),self.start,self.published,{})
         self.assertEqual(report['reasons'],['BEFORE_BUY'])
         self.assertIn('s.run_id=p.plan_run_id',cursor.queries[2][0])
-        self.assertEqual(cursor.queries[3][1][2],self.published)
+        self.assertEqual(cursor.queries[3][1][0], self.published)
+        self.assertEqual(cursor.queries[3][1][1:3],
+                         (self.start.replace(hour=19, minute=0) - timedelta(days=1),
+                          self.start.replace(hour=6, minute=0)))
         self.assertIn('actual_recorded_at<=%s',cursor.queries[3][0])
 
 

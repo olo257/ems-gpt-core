@@ -262,17 +262,20 @@ def build_planner(a: PlannerAdapters):
             ensure_deadline("WINDOWS")
             cur.execute("SELECT * FROM ems_gpt_plan_stage_rows WHERE run_id=%s ORDER BY slot_start", (run_id,))
             rows = list(cur.fetchall())
+            hp_schedule = attempt.get("hp_schedule") or {}
+            committed_hp_windows = None
+            if hp_schedule.get("status") == "COMMITTED":
+                cur.execute("SELECT slot_start,heat_enabled FROM ems_gpt_hp_schedule WHERE slot_start>=%s", (cutoff,))
+                committed_hp_windows = {row['slot_start'] for row in cur.fetchall() if strict_database_bool(row['heat_enabled'], 'heat_enabled')}
             hp_context = prepare_heat_pump_plan(
-                cur, source, rows, now, cutoff, OPTIONS, run_id, record_event)
+                cur, source, rows, now, cutoff, attempt["hp_options"], run_id, record_event,
+                committed_hp_windows=committed_hp_windows)
             dhw_profile = hp_context["dhw_profile"]
             hp_fallback_kw = hp_context["hp_fallback_kw"]
             planned_hp_kw_by_day = hp_context["planned_hp_kw_by_day"]
             hp_selected_indices = hp_context["hp_selected_indices"]
-            if (attempt.get('hp_schedule') or {}).get('status') == 'COMMITTED':
-                cur.execute("SELECT slot_start,heat_enabled FROM ems_gpt_hp_schedule WHERE slot_start>=%s", (cutoff,))
-                hp_windows = {row['slot_start']: bool(row['heat_enabled']) for row in cur.fetchall()}
-                hp_selected_indices = {i for i, row in enumerate(rows) if hp_windows.get(row['slot_start'], False)}
-            hp_shortfalls = hp_context["hp_shortfalls"]
+            hp_shortfalls = (hp_schedule.get("shortfalls", hp_context["hp_shortfalls"])
+                             if committed_hp_windows is not None else hp_context["hp_shortfalls"])
             component_rows = hp_context["component_rows"]
             previous_loads = hp_context["previous_loads"]
             component_heat = hp_context["component_heat"]
@@ -290,7 +293,9 @@ def build_planner(a: PlannerAdapters):
                 slot_time = row.get("slot_start_local") or row["slot_start"]
                 key = (0 if slot_time.weekday() < 5 else 1, slot_time.hour, slot_time.minute)
                 historical_dhw_kwh = max(0.0, dhw_profile.get(key, 0.0))
-                row_day = row.get("local_day") or row["slot_start"].date()
+                hp_profile = hp_context.get("hp_profile")
+                row_day = (hp_profile.workday(row["slot_start"]) if hp_profile
+                           else row.get("local_day") or row["slot_start"].date())
                 planned_heating_kwh = (planned_hp_kw_by_day.get(row_day, hp_fallback_kw) * 0.25
                                        if index in hp_selected_indices else 0.0)
                 component = component_rows.get(row["slot_start"]) or {}
@@ -641,6 +646,7 @@ def build_planner(a: PlannerAdapters):
         }
         trace = PlannerTrace(attempt['attempt_id'])
         attempt['trace'] = trace
+        attempt['hp_options'] = dict(OPTIONS)
         result, failure = None, None
         try:
             # Separate connection/commit, including the active slot. This runs
@@ -648,7 +654,7 @@ def build_planner(a: PlannerAdapters):
             try:
                 attempt['hp_schedule'] = persist_independent_hp_schedule(
                     db, local_now().replace(tzinfo=None), slot_start().replace(tzinfo=None),
-                    OPTIONS, attempt['attempt_id'], record_event)
+                    attempt['hp_options'], attempt['attempt_id'], record_event)
                 trace.add('HP_COMFORT', 'OK', details=attempt['hp_schedule'])
             except Exception as hp_error:
                 attempt['hp_schedule'] = {'status': 'REFRESH_FAILED', 'error': str(hp_error)}

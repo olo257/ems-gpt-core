@@ -304,7 +304,8 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIn('"rce_dependent_cycle_failed"', APP_SOURCE)
         self.assertIn('"planner": {"status": "ERROR", "error": str(exc)}', APP_SOURCE)
         self.assertIn('"RCE dependent cycle failed after complete import"', APP_SOURCE)
-        self.assertIn('should_run_slot_replan(clock, start, last_run, rce_done, trigger["reasons"])', loop)
+        self.assertIn('should_run_slot_replan(clock, start, last_run,', loop)
+        self.assertIn('rce_done or hp_settings_changed, trigger["reasons"]', loop)
         self.assertIn('"event_replan"', loop)
         self.assertNotIn('"hourly_replan"', loop)
         self.assertIn('"slot_replan_failed"', loop)
@@ -602,13 +603,9 @@ class OfflineContractTests(unittest.TestCase):
         self.assertNotIn('"MANUAL_CIRCULATION"', SOURCE)
 
     def test_heat_dhw_uses_actual_garden_temperature_and_configured_threshold(self):
-        for marker in ("night_heating_threshold_c", "night_min_by_day",
-                       "hp_temperature_eligible",
-                       "SUM(CASE WHEN actual_temperature_c < %s THEN 1 ELSE 0 END) below_count",
-                       "DATE(slot_start + INTERVAL 5 HOUR)",
-                       "TIME(slot_start)>='19:00:00'",
-                       "TIME(slot_start)<'06:00:00'",
-                       "slot_start<=%s"):
+        for marker in ("night_heating_threshold_c", "hp_temperature_eligible",
+                       "temperature_counts(cur, profile", "AND actual_temperature_c<%s",
+                       "profile.temperature_samples", "slot_start<=%s"):
             self.assertIn(marker, SOURCE)
         self.assertNotIn("MIN(forecast_temperature_c) night_min", SOURCE)
         self.assertNotIn("COUNT(actual_temperature_c) sample_count", SOURCE)
@@ -663,7 +660,7 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIn('int(row.get("slot_count") or 0) in (92,96,100)', materialization)
         self.assertNotIn("day_date<%s AND learning_eligible=1", materialization)
 
-    def test_automatic_heat_dhw_is_restricted_to_daytime_window(self):
+    def test_default_shoulder_heat_dhw_is_restricted_to_daytime_window(self):
         planner = MODULE_SOURCES["planner_service.py"]
         hp = MODULE_SOURCES["planner_hp_service.py"]
         self.assertIn("hp_heating_window_indices", planner)

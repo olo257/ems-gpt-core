@@ -30,7 +30,7 @@ dokumentu źródłowego.
 - `ingestion_service.py` — import RCE, jedyny właściciel okien BUY/SELL,
   oraz prognozy PV i pogody;
 - `planner_service.py` — transakcyjny planer energii i profil pompy ciepła; prognoza zużycia bazowego zawiera HP_DHW, a tylko zaplanowane HP_HEAT_DHW jest doliczane osobno do bilansu SOC.
-- HP_HEAT_DHW kwalifikuje się po co najmniej trzech rzeczywistych odczytach temperatury ogrodowej poniżej skonfigurowanego progu, z okna 19:00 dnia poprzedniego–05:59 dnia ogrzewania. Kwalifikacja następuje w kolejnym replanie po trzecim odczycie; nie czeka do 06:00.
+- `HP_HEAT_DHW` korzysta z aktywnego profilu sezonowego. Profil może wymagać kwalifikacji według rzeczywistych odczytów temperatury ogrodowej.
 - `ppd_service.py` — publikacja decyzji planera oraz niezależne okna PV→CWU/EV;
 - `executor_service.py` — realizacja zatwierdzonych decyzji i ręcznych
   override'ów;
@@ -120,45 +120,39 @@ panelu aplikacji. Programy 1–5 mają bazowo 10%, a program 6 — 30%.
 
 ## 4. Pompa ciepła `HP_HEAT_DHW`
 
-Automatyczny profil ogrzewania powstaje wyłącznie po spełnieniu wszystkich
-warunków:
+W zakładce **Konfiguracja** wybiera się aktywny profil pompy ciepła.
+Każdy profil przechowuje własny tryb HP, warunek temperatury, liczbę
+odczytów i godziny jej oceny, okna pracy, minimalny czas grzania na dobę,
+minimalną długość cyklu oraz minimalną i maksymalną przerwę.
 
-1. próg pochodzi z ustawienia panelu `night_heating_threshold_c`;
-2. istnieją co najmniej 3 rzeczywiste zapisy temperatury ogrodu dla okresu
-   00:00–06:00;
-3. minimalna rzeczywista temperatura jest **ściśle niższa** od progu;
-4. slot należy do dziennego okna ogrzewania;
-5. slot należy do dziennego okna; jeśli wypada w `SELL`, HP ma pierwszeństwo
-   przed eksportem energii z baterii.
+| Profil domyślny | Tryb | Okna ogrzewania | Dzienny cel | Temperatura |
+|---|---|---|---|---|
+| Wiosna / jesień | Heat+DHW | 07:00–19:00, przy niedoborze do 20:00 | 10 h | 3 odczyty poniżej 10°C w 19:00–06:00 |
+| Zima | Heat+DHW | 00:00–24:00 | 24 h | Kwalifikacja wyłączona |
+| Lato | DHW only | Brak | 0 h | Kwalifikacja wyłączona |
 
-Mniej niż 3 zapisy, temperatura równa progowi albo wyższa oraz błąd odczytu
-działają fail-closed: `heat_pump_window=0` i energia `HP_HEAT=0`. Prognoza z
-`weather.dom` nie zastępuje rzeczywistego sensora w tej kwalifikacji.
+Domyślnie aktywny jest profil wiosna/jesień. Wcześniej zapisane ustawienia
+progu i długości pracy/przerw stają się jego wartościami początkowymi.
+Sezon przełącza się w panelu. Zapis zmienionego profilu jest wykrywany przez
+monitor replanu i stosowany przy następnym dopuszczonym przebiegu.
 
-Każdy nowy przebieg planera inicjuje `heat_pump_window=0`. Nie wolno dziedziczyć
-wartości `1` z poprzednio opublikowanego planu.
+Godziny wpisuje się z dokładnością do 15 minut, np. `07:00-09:00,12:00-19:00`.
+Okno może obejmować północ. `00:00-24:00` obejmuje całą dobę. Limity cykli
+obowiązują w dostępnych oknach. Gdy celu nie da się zmieścić, planer zapisuje
+najlepszy wykonalny harmonogram i liczbę brakujących godzin.
 
-Okno jest takie samo w dni robocze i weekend:
+Kwalifikacja korzysta z zapisów rzeczywistej temperatury ogrodu ściśle
+poniżej progu. W wyłączonych slotach wykonawca uruchamia dotychczasowy
+skrypt DHW-only. Tryb Heat+DHW korzysta z dotychczasowego skryptu ON.
+Pozostałe tryby ogrzewania są przekazywane do encji trybu Panasonica
+przez wykonawcę z tej samej ścieżki, z istniejącymi bramami LIVE i dry-run.
+Tryby chłodzenia są poza zakresem planowania ogrzewania.
 
-- start od pierwszego dostępnego slotu około 07:00, po porannym `SELL`;
-  planer preferuje wczesny start;
-- standardowy koniec o 19:00; jeśli brakuje godzin, harmonogram może sięgnąć
-  do 20:00; wieczorne `SELL` nie zatrzymuje HP;
-- `BUY` nie wyznacza początku ani końca okna;
-- żaden slot `SELL` nie może uruchomić ogrzewania.
-
-Jeżeli warunek temperatury jest spełniony, HP jest obciążeniem krytycznym:
-planer dąży do pełnej liczby godzin niezależnie od SOC i ilości ładowania.
-W razie braku miejsca publikuje maksymalny wykonalny harmonogram i ostrzeżenie,
-bez zatrzymywania replanu. HP może pracować także w `SELL`; wtedy planer
-blokuje sprzedaż energii z baterii, zachowując zasilanie obciążenia HP.
-Prognozowane zużycie HP podnosi rezerwę z nocnego BUY; nadwyżka PV ponad load
-domu pomniejsza wymaganą energię z baterii. Jeśli nocnego BUY brakuje albo jego
-pojemność jest niewystarczająca, zapisuje się diagnostykę, ale planer pracuje
-dalej. Import nadal może występować wyłącznie w ekonomicznych oknach BUY;
-samo HP nie tworzy BUY. Planer publikuje rekomendowany przebieg niezależnie od trybu wykonawczego. `AUTO` wykonuje rekomendację, `FORCE_ON` ją zastępuje włączeniem,
-a `FORCE_OFF` blokuje wykonanie. Override nie przelicza historycznego planu ani
-targetu; różnica jest zapisywana jako odchylenie plan–wykonanie.
+Harmonogram komfortu jest zapisywany osobno. Bilans energii korzysta
+z tych samych slotów ogrzewania. Tryb `SELL` nie zatrzymuje pompy i blokuje
+sprzedaż z baterii w slocie ogrzewania. Tryb HP wyrażony w harmonogramie
+to zgoda na grzanie i wybór trybu pracy sterownika. Sprężarkę nadzoruje
+sterownik pompy. Prognoza CWU pozostaje składnikiem bazowego zużycia domu.
 
 ## 5. Granica odpowiedzialności planer–PPD–executor
 

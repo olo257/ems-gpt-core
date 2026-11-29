@@ -568,27 +568,19 @@ telemetrii, aktualnego zaakceptowanego planu i spełnionych bram bezpieczeństwa
 
 - Każdy przebieg inicjuje `heat_pump_window=0`; nie wolno kopiować wartości z
   poprzedniego opublikowanego planu.
-- Próg pochodzi wyłącznie z konfiguracji panelu
-  `night_heating_threshold_c`. Core nie oczekuje helpera HA z progiem.
-- Kwalifikacja wymaga co najmniej 3 rzeczywistych zapisów temperatury ogrodu
-  z okresu 00:00–06:00 i minimum ściśle niższego od progu. Mniejsza liczba
-  zapisów oraz wartość równa progowi lub wyższa blokują ogrzewanie. Prognoza
-  `weather.dom` nie jest źródłem tej decyzji.
-- Ogrzewanie startuje od pierwszego dostępnego slotu około 07:00, po porannym
-  `SELL`. Planer preferuje wczesny start. Do 19:00 układa zwykły harmonogram;
-  gdy brakuje godzin, może wykorzystać sloty do 20:00. Wieczorne `SELL` nie
-  zatrzymuje HP; podczas pracy HP sprzedaż energii z baterii jest zablokowana.
-  Reguła obowiązuje w dni robocze i weekend.
-- `hp_min_heating_hours` jest celem pełnego ogrzewania, niezależnym od SOC
-  i ilości ładowania. Planer wybiera maksymalny wykonalny harmonogram HP i
-  nigdy nie przerywa przez niego własnego przebiegu; niewykonalna część jest
-  raportowana jako ostrzeżenie, a plan pozostaje publikowalny.
-- Nocne BUY ma zgromadzić rezerwę na prognozowane obciążenie HP od 07:00 do
-  pierwszego późniejszego dziennego BUY. Rezerwę wylicza się z HP po odjęciu
-  nadwyżki PV ponad obciążenie domu i z uwzględnieniem sprawności oraz bufora.
-  Można rozszerzyć istniejącą ekonomiczną dolinę BUY, ale nie wolno otwierać
-  importu w SELL ani NEUTRAL; brak nocnego BUY lub pojemności jest raportowany,
-  bez blokowania planera.
+- Aktywny profil sezonowy z panelu wyznacza tryb HP, opcjonalny próg
+  rzeczywistej temperatury ogrodu, okno i wymaganą liczbę zimnych odczytów,
+  okna grzania oraz czasy pracy i przerw. Prognoza pogody nie kwalifikuje grzania.
+- Wiosna/jesień zachowuje wyjściowe nastawy dotychczasowego planera.
+  Zima domyślnie obejmuje 24 h w trybie Heat+DHW, a lato pracuje w DHW only
+  z zerową liczbą godzin ogrzewania. Sezon jest wybierany ręcznie w panelu.
+- Optymalizator zachowuje rzeczywistą kolejność kwadransów między oknami.
+  Przy oknie przez północ pełny cykl jest planowany w ramach jednej doby
+  pracy. Zbyt mała dostępność okien powoduje raport brakujących godzin
+  i zachowanie najlepszego wykonalnego harmonogramu.
+- Niezależny harmonogram jest zapisywany przed walidacją rynku i energii.
+  Optymalizator SOC uwzględnia dokładnie sloty zapisane przez harmonogram.
+  Tryb HP dla wykonawcy pochodzi z tego samego zapisu slotu.
 - `BUY` nie wyznacza granic okna HP. HP może pracować w slocie `SELL`,
   ponieważ jest procesem krytycznym; w takim slocie planer blokuje
   `SELL_BAT`, a `SELL_PV` może wykorzystać wyłącznie nadwyżkę PV po load
@@ -660,7 +652,7 @@ Każda zmiana planera musi obejmować co najmniej:
 - zakończenie obliczeń przed granicą kolejnego slotu;
 - wyzerowanie odziedziczonego `heat_pump_window` na początku przebiegu;
 - HP wyłączone przy niepełnej prognozie i temperaturze równej progowi;
-- brak HP przed 07:00 i po 20:00; brak `SELL_BAT` w slotach aktywnego HP;
+- HP mieści się w oknach aktywnego profilu, także w oknie 24 h lub przez północ; brak `SELL_BAT` w slotach aktywnego HP;
 - publikację cen jednego slotu wyłącznie do dwóch kanonicznych helperów.
 
 

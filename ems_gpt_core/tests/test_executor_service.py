@@ -128,7 +128,8 @@ class ExecutorServiceTests(unittest.TestCase):
             (True, False),
         )
 
-    def build_service(self, directory, db=lambda: None, slot_start_fn=None):
+    def build_service(self, directory, db=lambda: None, slot_start_fn=None,
+                      ha_service_response=lambda *args, **kwargs: None):
         self.options = {
             "executor_enabled": False,
             "executor_dry_run": True,
@@ -151,8 +152,67 @@ class ExecutorServiceTests(unittest.TestCase):
             active_tou_program=lambda *args: None,
             number=lambda value: value,
             ha_state=lambda entity: None,
-            ha_service_response=lambda *args, **kwargs: None,
+            ha_service_response=ha_service_response,
         ))
+
+    def test_seasonal_configuration_can_be_saved_and_reloaded(self):
+        from hp_profile_service import heating_profile
+        with tempfile.TemporaryDirectory() as directory:
+            service = self.build_service(directory)
+            self.assertEqual(service.settings_payload()["hp_shoulder_min_run_hours"]["value"], 2.5)
+            self.assertEqual(service.settings_payload()["hp_heating_season"]["value"], "shoulder")
+            service.update_operational_settings({
+                "hp_heating_season": "winter", "hp_winter_mode": "Auto(Heat)+DHW",
+            })
+            stored = json.loads((pathlib.Path(directory) / "runtime-settings.json").read_text())
+            self.assertEqual(heating_profile(stored).mode, "Auto(Heat)+DHW")
+            with self.assertRaisesRegex(ValueError, "granic"):
+                service.update_operational_settings({"hp_winter_windows": "00:05-24:00"})
+            self.assertEqual(heating_profile(self.options).windows, ((0, 1440),))
+
+    def test_seasonal_hp_mode_dispatch_uses_committed_schedule_and_live_gate(self):
+        calls = []
+
+        class Cursor:
+            rowcount = 1
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def execute(self, sql, params=()): self.sql = sql
+            def fetchall(self):
+                if "SELECT * FROM ems_gpt_core_commands" in self.sql:
+                    return [{"decision": "ON", "process_name": "HP_HEAT_DHW",
+                             "source": "HP_COMFORT", "command_id": "hp"}]
+                return []
+            def fetchone(self):
+                if "FROM ems_gpt_hp_schedule h" in self.sql:
+                    return {"heat_pump_window": 1, "reason_json": '{"mode": "Auto(Heat)+DHW"}'}
+                return None
+
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def cursor(self): return Cursor()
+
+        def ha_service(*args):
+            calls.append(args)
+            return []
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = self.build_service(directory, db=Connection, slot_start_fn=datetime.now,
+                                         ha_service_response=ha_service)
+            self.options.update(executor_enabled=True, hp_heating_season="winter",
+                                executor_activation_ack="EMS_CONNECTOR_ACCEPTED",
+                                hp_winter_mode="Heat only",
+                                executor_hp_heat_dhw_on_script="script.hp_heat_on")
+            self.assertEqual(service.dispatch_ready_commands()["dispatched"], 0)
+            self.assertEqual(calls, [])
+            self.options["executor_dry_run"] = False
+            self.assertEqual(service.dispatch_ready_commands()["dispatched"], 1)
+        self.assertEqual(calls, [
+            ("select", "select_option", {"entity_id": "select.panasonic_heat_pump_main_operating_mode_state",
+                                        "option": "Auto(Heat)+DHW"}),
+            ("switch", "turn_on", {"entity_id": "switch.panasonic_heat_pump_main_heatpump_state"}),
+        ])
 
     def test_planner_failure_without_hp_schedule_preserves_hp(self):
         executed = []

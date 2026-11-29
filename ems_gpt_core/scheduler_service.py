@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from hp_profile_service import SEASON_KEY
 from replan_policy_service import inspect_replan_inputs
 
 
@@ -317,7 +318,7 @@ def run_scheduler(a: SchedulerAdapters) -> None:
             with a.lock:
                 planner_retry_ready = planner_retry_allowed(a.state, clock)
             trigger = {"reasons": []}
-            if telemetry_ok and rce_done:
+            if telemetry_ok and (rce_done or SEASON_KEY in a.options):
                 trigger = inspect_replan_inputs(
                     a.db, clock, start, last_run, a.options,
                     recovered=telemetry_recovery_pending,
@@ -332,8 +333,10 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                     last_buy_completion = completion_key
                 with a.lock:
                     a.state["replan_monitor"] = {"checked_at": clock.isoformat(), **trigger}
+            hp_settings_changed = "HP_SETTINGS_CHANGED" in trigger["reasons"]
             if (telemetry_ok and planner_retry_ready
-                    and should_run_slot_replan(clock, start, last_run, rce_done, trigger["reasons"])):
+                    and should_run_slot_replan(clock, start, last_run,
+                                               rce_done or hp_settings_changed, trigger["reasons"])):
                 a.record_event("event_replan_started", "planner", {"slot_start": key, **trigger})
                 module_activity("planner", "Przeliczanie: " + ", ".join(trigger["reasons"]), "RUNNING")
                 module_activity("ppd", "Oczekiwanie na wynik planera", "WAITING")
