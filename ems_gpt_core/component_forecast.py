@@ -11,7 +11,7 @@ import math
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-MODEL_VERSION = "COMPONENT_LOAD_V9"
+MODEL_VERSION = "COMPONENT_LOAD_V10"
 SLOT = timedelta(minutes=15)
 WIDE_FALLBACK_MINUTES = 120
 
@@ -188,7 +188,12 @@ def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
             dhw_profile_source = "LOW_SAMPLE_RECENT_DHW_SLOT_ENVELOPE"
         elif historical_by_quarter:
             dhw_profile_source = "HISTORICAL_LOW_SAMPLE_DHW_SLOT_ENVELOPE"
-    heat_profile = mean_profile(heat_cycles)
+    # Conditioning profiles describe active power. Shorter cycles provide
+    # no observation at later ages, rather than a measured zero.
+    heat_profile = ([mean(cycle["profile"][i] for cycle in heat_cycles
+                          if i < len(cycle["profile"]))
+                     for i in range(max(len(cycle["profile"]) for cycle in heat_cycles))]
+                    if len(heat_cycles) >= 2 else None)
     quarters, historical_quarters = {}, {}
     for row in recent_rows:
         key = (row["slot_start"].hour, row["slot_start"].minute)
@@ -327,10 +332,11 @@ def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
             "reasons": reasons}
 
 
-def heating_profile_for_plan(selected_times, profile, past_rows=(), max_pause_slots=12):
+def heating_profile_for_plan(selected_times, profile, past_rows=(), max_pause_slots=12,
+                             *, steady_kwh=None):
     """Keep the profile age across short heating pauses and DHW interruptions."""
     if not profile:
-        return {}
+        return dict(steady_kwh or {})
     past = sorted(past_rows, key=lambda row: row["slot_start"])
     active = [row["slot_start"] for row in past if (energy(row.get("heat_kwh")) or 0) >= .02]
     timeline = sorted(set(active) | set(selected_times))
@@ -338,7 +344,8 @@ def heating_profile_for_plan(selected_times, profile, past_rows=(), max_pause_sl
     for when in timeline:
         if previous is None or when - previous > SLOT * (max_pause_slots + 1):
             age = 0
-        result[when] = profile[min(age, len(profile) - 1)]
+        fallback = (steady_kwh or {}).get(when, profile[-1])
+        result[when] = profile[age] if age < len(profile) and profile[age] >= .02 else fallback
         age += 1
         previous = when
     return {when: result[when] for when in selected_times}
