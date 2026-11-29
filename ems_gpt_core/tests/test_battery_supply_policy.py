@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from battery_supply_policy import BatteryInventory, economical_grid_slots, observed_inventory
+from battery_supply_policy import (BatteryInventory, battery_slot_valuations,
+                                   economical_grid_slots, observed_inventory)
 from energy_balance_service import calculate_slot_energy_balance
 from executor_service import ExecutorAdapters, build_executor
 from observer_service import audit_operational_rows
@@ -133,6 +134,20 @@ class BatterySupplyTests(unittest.TestCase):
         without_pv = economical_grid_slots(rows, [{}, {}], existing,
                                            eta_c=.8, eta_d=.9, capacity_kwh=10, max_grid_kwh=3)
         self.assertEqual(set(without_pv), {1})
+
+    def test_valuation_is_available_even_when_pv_covers_the_load(self):
+        rows = [slot(0, .9, forecast_pv_total_kwh=5, price_sell_pln_kwh=.05),
+                slot(1, 1.4)]
+        inventory = BatteryInventory(grid_kwh=4, grid_cost_pln=5)
+        valuations = list(battery_slot_valuations(
+            rows, [{"pv_to_bat_kwh": 5}, {}], inventory,
+            eta_c=.8, eta_d=.9, capacity_kwh=10))
+        self.assertAlmostEqual(valuations[0]["battery_ac_pln_kwh"], 5 / (4 * .9))
+        self.assertAlmostEqual(valuations[1]["battery_ac_pln_kwh"], 5.25 / (8 * .9))
+        self.assertEqual(inventory.pv_kwh, 0)
+        empty = list(battery_slot_valuations(rows, [{}, {}], BatteryInventory(),
+                                            eta_c=.8, eta_d=.9, capacity_kwh=10))
+        self.assertIsNone(empty[0]["battery_ac_pln_kwh"])
 
     def test_observer_still_reports_excess_import_in_grid_feed_slot(self):
         row = {"market_window": "NEUTRAL", "grid_policy_planned": "GRID_FEED",
