@@ -1,6 +1,6 @@
 # EMS-GPT Core — dokumentacja produkcyjna
 
-Status: obowiązująca. Wersja wydania: **0.40.88**.
+Status: obowiązująca. Wersja wydania: **0.40.89**.
 
 Szczegółowe reguły planowania, bilansu i SOC definiuje
 [`PLANNER_CONTRACT.md`](PLANNER_CONTRACT.md). Historia zmian znajduje się w
@@ -146,7 +146,10 @@ poniżej progu. W wyłączonych slotach wykonawca uruchamia dotychczasowy
 skrypt DHW-only. Tryb Heat+DHW korzysta z dotychczasowego skryptu ON.
 Pozostałe tryby ogrzewania są przekazywane do encji trybu Panasonica
 przez wykonawcę z tej samej ścieżki, z istniejącymi bramami LIVE i dry-run.
-Tryby chłodzenia są poza zakresem planowania ogrzewania.
+Latem można wybrać `Cool+DHW`, ustawić okna oraz liczbę godzin chłodzenia.
+W trybie z kwalifikacją temperaturową obowiązują odczyty powyżej progu.
+Poza oknami chłodzenia wykonawca ustawia `DHW only`. Oddzielna prognoza
+chłodzenia jest uwzględniana w planie SOC.
 
 Harmonogram komfortu jest zapisywany osobno. Bilans energii korzysta
 z tych samych slotów ogrzewania. Tryb `SELL` nie zatrzymuje pompy i blokuje

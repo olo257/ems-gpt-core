@@ -1,3 +1,15 @@
+## 0.40.89 — profile sezonowe HP i zasilanie domu tańszą energią z sieci
+
+- Konfiguracja pozwala wybrać Wiosnę / jesień, Zimę lub Lato i ustawić tryb
+  pompy, kwalifikację temperaturową, okna pracy, czas i przerwy. Zima ma
+  domyślnie okno całodobowe, a Lato oferuje Cool+DHW oraz DHW only.
+- Prognoza COMPONENT_LOAD_V9 oddziela chłodzenie od zużycia bazowego.
+  Planer dolicza je w kwadransach wyznaczonych przez harmonogram pompy.
+- GRID_FEED zachowuje energię w baterii, gdy sieć jest tańsza od oddania
+  1 kWh z baterii. Wycena uwzględnia energię kupioną i PV oraz sprawność
+  w obu kierunkach. Executor utrzymuje blokadę rozładowania w aktywnym
+  kwadransie i przywraca bazowy SOC programu TOU po jego zakończeniu.
+
 ## 0.40.88 — HP_DHW z trwałych pomiarów slotów
 
 - Prognoza używa zapisanej energii HP_DHW i jakości zamkniętego slotu, nawet
