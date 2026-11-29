@@ -9,7 +9,7 @@ from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Callable
 
-from battery_supply_policy import GRID_FEED, observed_inventory
+from battery_supply_policy import GRID_FEED, battery_slot_valuations, observed_inventory
 from planner_diagnostics_service import PlannerTrace, persist_trace
 from planner_policy_service import solve_buy_policy
 from ingestion_service import original_rce_windows
@@ -404,6 +404,11 @@ def build_planner(a: PlannerAdapters):
                 budget_check=policy_budget_check, initial_inventory=inventory)
             horizon_rows = policy['rows']
             optimization = policy['optimization']
+            battery_costs = [
+                entry["battery_ac_pln_kwh"] for entry in battery_slot_valuations(
+                    horizon_rows, optimization["flows"], inventory, eta_c=eta_c, eta_d=eta_d,
+                    capacity_kwh=capacity)
+            ]
             required_soc = policy['required']
             targets = policy['targets']
             if policy.get("economic_grid_feed"):
@@ -594,7 +599,7 @@ def build_planner(a: PlannerAdapters):
                   soc_target_due=%s,soc_target_source=%s,
                   soc_target_reserved_pv_kwh=%s,planned_buy_kwh=%s,planned_battery_charge_kwh=%s,
                   planned_battery_discharge_kwh=%s,planned_sell_kwh=%s,
-                  grid_policy_planned=%s,export_policy_planned=%s,
+                  grid_policy_planned=%s,export_policy_planned=%s,battery_ac_pln_kwh=%s,
                   sell_bat_policy_allowed=%s,sell_pv_policy_allowed=%s,
                   planned_pv_to_bat_kwh=%s,soc_updated_at=NOW(6)
                   WHERE run_id=%s AND slot_start=%s""",
@@ -602,7 +607,7 @@ def build_planner(a: PlannerAdapters):
                    round(required,2),round(target,2),round(floor,2),round(floor,2),round(target,2),
                    commitment["due"][i],commitment["source"][i],round(commitment["reserved_pv_kwh"][i],6),round(buy,6),
                    round(item["charge"],6),round(item["discharge"],6),round(item["sell"],6),
-                   grid_policy,export_policy,
+                   grid_policy,export_policy,battery_costs[i],
                    int(bool(economics["eligible"]) and not item.get("economic_grid_feed")),int(sell_price>0.0),
                    round(pv_to_bat,6),run_id,row["slot_start"]))
                 hp_window = i in hp_selected_indices
@@ -651,6 +656,7 @@ def build_planner(a: PlannerAdapters):
               p.planned_battery_charge_kwh=s.planned_battery_charge_kwh,
               p.planned_battery_discharge_kwh=s.planned_battery_discharge_kwh,
               p.grid_policy_planned=s.grid_policy_planned,p.export_policy_planned=s.export_policy_planned,
+              p.battery_ac_pln_kwh=s.battery_ac_pln_kwh,
               p.sell_bat_policy_allowed=s.sell_bat_policy_allowed,
               p.sell_pv_policy_allowed=s.sell_pv_policy_allowed,
               p.planned_pv_to_bat_kwh=s.planned_pv_to_bat_kwh,

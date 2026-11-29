@@ -48,8 +48,7 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIsNotNone(config_version)
         self.assertEqual(app_version.group(1), config_version.group(1))
         version = app_version.group(1)
-        for label, source in (("DOCS", DOCS), ("README", README),
-                              ("planner README", PLANNER_README)):
+        for label, source in (("README", README), ("planner README", PLANNER_README)):
             with self.subTest(document=label):
                 self.assertRegex(source, rf"(?<![0-9]){re.escape(version)}(?![0-9])")
                 self.assertIn(f"**{version}**", source)

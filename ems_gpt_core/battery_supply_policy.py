@@ -88,30 +88,38 @@ def observed_inventory(rows, *, capacity_kwh, initial_soc_pct, eta_c):
     return inventory
 
 
-def economical_grid_slots(rows, flows, initial_inventory, *, eta_c, eta_d,
-                          capacity_kwh, max_grid_kwh):
-    """Revalue the inventory after every completed slot in the candidate plan."""
+def battery_slot_valuations(rows, flows, initial_inventory, *, eta_c, eta_d, capacity_kwh):
+    """Yield the value of the battery at the start of each planned slot."""
     inventory = BatteryInventory(**vars(initial_inventory))
-    qualifying = {}
-    for index, (row, flow) in enumerate(zip(rows, flows, strict=True)):
+    for row, flow in zip(rows, flows, strict=True):
         buy = finite_number(row.get("price_buy_pln_kwh"))
         sell = finite_number(row.get("price_sell_pln_kwh"))
         start_soc = finite_number(flow.get("soc_start_pct"))
         if start_soc is not None:
             inventory.align(start_soc * capacity_kwh / 100)
-        value = inventory.delivered_price(eta_d)
+        yield {
+            "grid_pln_kwh": buy,
+            "battery_ac_pln_kwh": inventory.delivered_price(eta_d),
+            "stored_grid_kwh": inventory.grid_kwh,
+            "stored_pv_kwh": inventory.pv_kwh,
+            "stored_unknown_kwh": inventory.unknown_kwh,
+        }
+        inventory.remove(energy(flow.get("battery_discharge_internal_kwh")))
+        inventory.charge(energy(flow.get("grid_charge_kwh")), energy(flow.get("pv_to_bat_kwh")),
+                         buy, sell, eta_c)
+
+
+def economical_grid_slots(rows, flows, initial_inventory, *, eta_c, eta_d,
+                          capacity_kwh, max_grid_kwh):
+    valuations = battery_slot_valuations(rows, flows, initial_inventory, eta_c=eta_c,
+                                        eta_d=eta_d, capacity_kwh=capacity_kwh)
+    qualifying = {}
+    for index, (row, valuation) in enumerate(zip(rows, valuations, strict=True)):
+        buy, value = valuation["grid_pln_kwh"], valuation["battery_ac_pln_kwh"]
         deficit = (energy(row.get("forecast_load_kwh"))
                    + energy(row.get("forecast_heat_pump_load_kwh"))
                    - energy(row.get("forecast_pv_total_kwh")))
         if (buy is not None and value is not None and buy + MIN_ENERGY < value
                 and MIN_ENERGY < deficit <= max_grid_kwh + MIN_ENERGY):
-            qualifying[index] = {
-                "grid_pln_kwh": round(buy, 6), "battery_ac_pln_kwh": round(value, 6),
-                "stored_grid_kwh": round(inventory.grid_kwh, 6),
-                "stored_pv_kwh": round(inventory.pv_kwh, 6),
-                "stored_unknown_kwh": round(inventory.unknown_kwh, 6),
-            }
-        inventory.remove(energy(flow.get("battery_discharge_internal_kwh")))
-        inventory.charge(energy(flow.get("grid_charge_kwh")), energy(flow.get("pv_to_bat_kwh")),
-                         buy, sell, eta_c)
+            qualifying[index] = {key: round(amount, 6) for key, amount in valuation.items()}
     return qualifying
