@@ -255,6 +255,12 @@ class ComponentTests(unittest.TestCase):
                 [{'slot_start':NOW-SLOT,'heat_kwh':.5}])
         self.assertEqual([result[when] for when in future],[.3,.1,.5])
 
+    def test_long_heating_uses_steady_load_after_a_short_learned_curve(self):
+        future = [NOW + SLOT * i for i in range(4)]
+        steady = dict.fromkeys(future, .26)
+        forecast = heating_profile_for_plan(future, [.4, .009], steady_kwh=steady)
+        self.assertEqual(list(forecast.values()), [.4, .26, .26, .26])
+
     def test_short_heat_break_is_one_training_session(self):
         rows=[{'slot_start':NOW+SLOT*i,'heat_kwh':value}
               for i,value in enumerate([0,.5,.3,0,0,.2,.1]+[0]*13)]

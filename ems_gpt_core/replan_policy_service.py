@@ -91,6 +91,17 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if shortfall:
             reasons.append("BUY_EXECUTION_SHORTFALL")
 
+    conditioning = None
+    if (previous and previous.get("actual_mode") == "OBSERVED"
+            and previous.get("heat_pump_window") in (1, "1")
+            and previous.get("forecast_heat_pump_load_kwh") is not None):
+        planned_hp = float(previous["forecast_heat_pump_load_kwh"])
+        actual_hp = sum(float(previous.get(key) or 0) for key in (
+            "actual_heating_consumed_kwh", "actual_cooling_consumed_kwh"))
+        conditioning = {"planned_kwh": planned_hp, "actual_kwh": actual_hp}
+        if actual_hp - planned_hp >= .15 and actual_hp > planned_hp * 1.25:
+            reasons.append("HP_LOAD_FORECAST_SHORTFALL")
+
     # Absolute slot differences retain changes in timing that totals would hide.
     changes = {}
     for key in ("load", "pv"):
@@ -108,7 +119,8 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
            and int(r.get("qualifying_at_publication") or 0) < minimum for r in heating_counts):
         reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
-            "forecast_changes_kwh": changes, "buy_completion": buy_check}
+            "forecast_changes_kwh": changes, "buy_completion": buy_check,
+            "completed_hp_slot": conditioning}
 
 
 def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
@@ -121,7 +133,9 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
     with db() as conn, conn.cursor() as cur:
         cur.execute("""SELECT slot_start,buy_window,sale_window,plan_published,
           soc_start_plan_pct,soc_end_plan_pct,soc_end_pct,soc_required_pct,
-          planned_battery_charge_kwh,actual_battery_charge_kwh
+          planned_battery_charge_kwh,actual_battery_charge_kwh,
+          heat_pump_window,forecast_heat_pump_load_kwh,actual_mode,
+          actual_heating_consumed_kwh,actual_cooling_consumed_kwh
           FROM ems_gpt_slots WHERE slot_start BETWEEN %s AND %s ORDER BY slot_start""",
           (start-step, start+step))
         rows = list(cur.fetchall())

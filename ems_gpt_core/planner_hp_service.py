@@ -305,12 +305,23 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
     if selected_times and not profile.is_cooling:
         evidence = component_rows.get(selected_times[0]) or {}
         heat_curve = json.loads(evidence.get("heat_profile_json") or "null")
-        if heat_curve:
-            cur.execute("""SELECT slot_start,actual_heating_consumed_kwh heat_kwh
-              FROM ems_gpt_slots WHERE slot_start>=%s AND slot_start<%s
-                AND actual_recorded_at IS NOT NULL
-              ORDER BY slot_start""", (cutoff-timedelta(days=1),cutoff))
-            component_heat = heating_profile_for_plan(selected_times,heat_curve,list(cur.fetchall()))
+        cur.execute("""SELECT slot_start,actual_heating_consumed_kwh heat_kwh
+          FROM ems_gpt_slots WHERE slot_start>=%s AND slot_start<%s
+            AND actual_recorded_at IS NOT NULL AND actual_mode='OBSERVED'
+          ORDER BY slot_start""", (cutoff-timedelta(days=1), cutoff))
+        past = list(cur.fetchall())
+        recent = [float(row["heat_kwh"]) for row in past
+                  if row["slot_start"] >= cutoff - timedelta(hours=2)
+                  and float(row["heat_kwh"] or 0) >= .02]
+        recent_mean = sum(recent) / len(recent) if len(recent) >= 4 else None
+        steady = {
+            slot: (recent_mean if recent_mean is not None and profile.workday(slot) == profile.workday(cutoff)
+                   else planned_hp_kw_by_day[profile.workday(slot)] * .25)
+            for slot in selected_times
+        }
+        continuous = profile.hours == 24 and profile.windows == ((0, 1440),)
+        component_heat = (steady if continuous else heating_profile_for_plan(
+            selected_times, heat_curve, past, max_pause_slots=max_gap_slots, steady_kwh=steady))
     record_event("planner_consumption_batch", "planner", {
         "run_id": run_id,
         "batch_ids": sorted({item["batch_id"] for item in component_rows.values()}),

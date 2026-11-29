@@ -1,3 +1,10 @@
+## 0.40.91 — prognoza ogrzewania i podsumowania zużycia
+
+- Całodobowe ogrzewanie używa ostatnich pomiarów mocy lub historii, gdy
+  bieżących pomiarów jest za mało. Prognoza nie powiela końca krótkiego cyklu.
+- Duże odchylenie zużycia ogrzewania w zamkniętym kwadransie wyzwala replan.
+- Sumy godzinowe i dobowe uwzględniają prognozę ogrzewania i chłodzenia.
+
 ## 0.40.90 — koszt energii z baterii w Planerze
 
 - Nowa kolumna pokazuje koszt dostarczenia 1 kWh z baterii na początku

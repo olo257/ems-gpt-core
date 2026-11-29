@@ -31,6 +31,15 @@ class ReplanPolicyTests(unittest.TestCase):
         self.assertFalse(should_run_slot_replan(self.start+timedelta(minutes=2),
                                                self.start, self.published, True, result['reasons']))
 
+    def test_observed_hp_shortfall_prompts_replan_without_base_forecast_change(self):
+        previous = self.row(-15, actual_mode="OBSERVED", heat_pump_window=1,
+                            forecast_heat_pump_load_kwh=.009, actual_heating_consumed_kwh=.26)
+        result = self.check([previous, self.row(), self.row(15)])
+        self.assertEqual(result["reasons"], ["HP_LOAD_FORECAST_SHORTFALL"])
+        self.assertEqual(result["completed_hp_slot"], {"planned_kwh": .009, "actual_kwh": .26})
+        previous["actual_mode"] = "MISSING_OUTAGE"
+        self.assertEqual(self.check([previous, self.row(), self.row(15)])["reasons"], [])
+
     def test_buy_and_sell_start_are_prepared_in_preceding_slot(self):
         for kind in ('BUY', 'SELL'):
             result = self.check([self.row(), self.row(15, kind)])
