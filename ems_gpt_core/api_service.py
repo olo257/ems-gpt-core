@@ -114,7 +114,7 @@ def build_handler(a: ApiAdapters):
                 try:
                     current = slot_start().replace(tzinfo=None)
                     with db() as conn, conn.cursor() as cur:
-                        cur.execute("""SELECT slot_start,forecast_pv_total_kwh,forecast_load_kwh,
+                        cur.execute("""SELECT slot_start,forecast_pv_total_kwh,forecast_load_kwh,grid_policy_planned,
                           forecast_heat_pump_load_kwh,planned_battery_discharge_kwh,
                           planned_buy_kwh,planned_battery_charge_kwh,planned_sell_kwh,
                           planned_pv_to_bat_kwh,planned_pv_to_cwu_kwh,planned_pv_to_ev_kwh,

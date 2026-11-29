@@ -11,7 +11,7 @@ import math
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-MODEL_VERSION = "COMPONENT_LOAD_V8"
+MODEL_VERSION = "COMPONENT_LOAD_V9"
 SLOT = timedelta(minutes=15)
 WIDE_FALLBACK_MINUTES = 120
 
@@ -67,12 +67,12 @@ def split_slot(row, minimum_samples=10):
     # load, but an unavailable state must not invalidate the home's forecast.
     if bool(row.get("pv_cwu_on")):
         return None
-    house = total - heat - dhw - ev
+    house = total - heat - dhw - cool - ev
     if house < 0:
         return None
     return {"slot_start": row["slot_start"], "house_kwh": max(0.0, house),
             "dhw_kwh": dhw, "heat_kwh": heat,
-            "cooling_in_house_kwh": cool}
+            "cooling_kwh": cool}
 
 def complete_cycles(rows, channel, *, threshold=0.02, max_idle_slots=0):
     """Learn whole cycles bracketed by valid idle slots; discard gap fragments.

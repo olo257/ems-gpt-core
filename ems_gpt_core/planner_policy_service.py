@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import math
 
+from battery_supply_policy import economical_grid_slots
 from planner_dispatch_service import optimize_energy_horizon
 from planner_economics_service import battery_sale_economics, assess_sale_plan_against_no_sale
 from planner_validation_service import strict_database_bool
@@ -39,7 +40,7 @@ def horizon_charge_caps(rows, required_pcts, terminal_soc_pct, capacity_kwh,
                       math.ceil(after/quantum-1e-9)*soc_step_pct)
         load = float(rows[i].get('forecast_load_kwh') or 0)+float(rows[i].get('forecast_heat_pump_load_kwh') or 0)
         pv = float(rows[i].get('forecast_pv_total_kwh') or 0)
-        consumed = min(max_discharge,max(0.0,load-pv)/eta_d)
+        consumed = 0.0 if rows[i].get("economic_grid_feed") else min(max_discharge,max(0.0,load-pv)/eta_d)
         charged = min(max_charge,max(0.0,pv-load)*eta_c)
         need = max(reserve,after+consumed-charged)
     return caps
@@ -50,7 +51,8 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                      slot_minutes, terminal_soc_pct, required_soc_pcts,
                      sale_floor_pcts, max_grid_import_kw=12.0, soc_step_pct=0.1,
                      max_soc_pct=100.0, trace=None, checkpoint=lambda stage: None,
-                     optimizer=optimize_energy_horizon, budget_check=lambda stage: None):
+                     optimizer=optimize_energy_horizon, budget_check=lambda stage: None,
+                     initial_inventory=None):
     original = copy.deepcopy(rows)
     required = tuple(float(v) for v in required_soc_pcts)
     if len(required) != len(rows):
@@ -82,6 +84,9 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                 recovery += math.floor(gain/(capacity_kwh*soc_step_pct/100)+1e-9)*soc_step_pct
                 effective_required[i] = max(min(reserve_pct,recovery),
                     required[i] if required[i] > reserve_pct+1e-9 else 0)
+        active_caps = (horizon_charge_caps(candidates, required, terminal_soc_pct, capacity_kwh,
+                       reserve_pct, eta_c, eta_d, max_power_kw, slot_minutes, max_soc_pct, soc_step_pct)
+                       if any(row.get("economic_grid_feed") for row in candidates) else volume_caps)
         params = dict(initial_soc_pct=initial_soc_pct, capacity_kwh=capacity_kwh,
             reserve_pct=reserve_pct, eta_c=eta_c, eta_d=eta_d,
             degradation=degradation, min_margin=min_margin, max_power_kw=max_power_kw,
@@ -99,7 +104,7 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
             minimum_grid_charge_kwh=0.02,
             # Optional export may need additional battery inventory; it still
             # buys a full physical slot, never a flow-derived token target.
-            full_volume_soc_caps=([max_soc_pct]*len(candidates) if sales else volume_caps),
+            full_volume_soc_caps=([max_soc_pct]*len(candidates) if sales else active_caps),
             abort_check=lambda:budget_check(name))
         try:
             result = (trace.optimizer(optimizer,name,candidates,**params) if trace
@@ -114,47 +119,94 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
         result['effective_required_soc_pcts'] = effective_required
         return result
 
+    def grid_opportunities(candidate_rows, plan=None):
+        if initial_inventory is None:
+            return {}
+        flows = plan["flows"] if plan is not None else [{}] * len(candidate_rows)
+        return economical_grid_slots(
+            candidate_rows, flows, initial_inventory, eta_c=eta_c, eta_d=eta_d,
+            capacity_kwh=capacity_kwh, max_grid_kwh=max_grid_import_kw * slot_minutes / 60)
+
+    def settle_grid_feed(candidate_rows, proposed):
+        if not proposed:
+            return None
+        verified = None
+        try:
+            for _ in range(2):
+                protected = [dict(row, economic_grid_feed=i in proposed)
+                             for i, row in enumerate(candidate_rows)]
+                trial = attempt("ECONOMIC_GRID_FEED", protected)
+                targets = [max(reserve_pct, float(f["soc_end_pct"])) for f in trial["flows"]]
+                replay = attempt("ECONOMIC_GRID_FEED_CONTRACT", protected, fixed_targets=targets)
+                if replay["objective_pln"] > trial["objective_pln"] + 0.001:
+                    raise RuntimeError("ECONOMIC_GRID_FEED_REPLAY_DEGRADED")
+                valid = grid_opportunities(protected, replay)
+                if proposed.keys() <= valid.keys():
+                    verified = protected, replay, {i: valid[i] for i in proposed}
+                    if proposed.keys() == valid.keys():
+                        break
+                    proposed = valid
+                else:
+                    proposed = {i: valid[i] for i in proposed.keys() & valid.keys()}
+                if not proposed:
+                    break
+        except RuntimeError as exc:
+            if trace:
+                trace.add("ECONOMIC_GRID_FEED", "SKIPPED", reason=str(exc))
+        return verified
+
+    candidates, expanded, economic_slots = original, False, {}
     try:
-        baseline = attempt('PRIMARY_BUY',original)
-        candidates = original
-        expanded = False
+        baseline = attempt('PRIMARY_BUY', original)
     except EnergyInfeasible as primary_error:
         if trace:
             trace.add('PRIMARY_DEFICIT','REJECTED',reason=str(primary_error),
                       required_soc_pcts=required, terminal_soc_pct=terminal_soc_pct)
-        candidates = copy.deepcopy(original)
-        eligible = []
-        for i,row in enumerate(candidates):
-            if (not strict_database_bool(row.get('buy_window',False),'buy_window')
-                    and not strict_database_bool(row.get('sale_window',False),'sale_window')
-                    and row.get('market_window') == 'NEUTRAL'):
-                row.update(buy_window=True,market_window='BUY')
-                eligible.append(i)
-        if not eligible:
-            raise EnergyInfeasible('PRIMARY_BUY_INFEASIBLE_NO_NEUTRAL') from primary_error
-        # Candidates are permissions inside the optimizer, never durable BUY
-        # flags. Its full-horizon objective selects the cheapest usable energy
-        # before each deficit, including power, storage and site limits.
-        baseline = attempt('NEUTRAL_CANDIDATES',candidates)
-        selected = {i for i in eligible if baseline['flows'][i]['grid_charge_kwh'] > 1e-9}
-        candidates = [dict(row, **({'buy_window':True,'market_window':'BUY'} if i in selected else {}))
-                      for i,row in enumerate(original)]
-        baseline = attempt('NEUTRAL_SELECTED',candidates)
-        expanded = True
-        if trace:
-            trace.add('NEUTRAL_SELECTION','OK',eligible_indices=eligible,
-                      selected_indices=selected, selected_slots=[candidates[i]['slot_start'] for i in sorted(selected)],
-                      required_soc_pcts=required,terminal_soc_pct=terminal_soc_pct)
+        # A directly supplied load may make the original BUY set feasible.
+        # Try it with the observed inventory before opening additional BUY slots.
+        rescue = settle_grid_feed(original, grid_opportunities(original))
+        if rescue is not None:
+            candidates, baseline, economic_slots = rescue
+        else:
+            candidates = copy.deepcopy(original)
+            eligible = []
+            for i,row in enumerate(candidates):
+                if (not strict_database_bool(row.get('buy_window',False),'buy_window')
+                        and not strict_database_bool(row.get('sale_window',False),'sale_window')
+                        and row.get('market_window') == 'NEUTRAL'):
+                    row.update(buy_window=True,market_window='BUY')
+                    eligible.append(i)
+            if not eligible:
+                raise EnergyInfeasible('PRIMARY_BUY_INFEASIBLE_NO_NEUTRAL') from primary_error
+            # Candidates are permissions inside the optimizer, never durable BUY
+            # flags. Its full-horizon objective selects the cheapest usable energy
+            # before each deficit, including power, storage and site limits.
+            baseline = attempt('NEUTRAL_CANDIDATES',candidates)
+            selected = {i for i in eligible if baseline['flows'][i]['grid_charge_kwh'] > 1e-9}
+            candidates = [dict(row, **({'buy_window':True,'market_window':'BUY'} if i in selected else {}))
+                          for i,row in enumerate(original)]
+            baseline = attempt('NEUTRAL_SELECTED',candidates)
+            expanded = True
+            if trace:
+                trace.add('NEUTRAL_SELECTION','OK',eligible_indices=eligible,
+                          selected_indices=selected, selected_slots=[candidates[i]['slot_start'] for i in sorted(selected)],
+                          required_soc_pcts=required,terminal_soc_pct=terminal_soc_pct)
 
-    # Fix economic ceilings from the complete, feasible no-sale solution and
-    # replay under the executor's full-volume rule. This also proves that the
-    # chosen economic targets are physically executable.
-    targets = [max(reserve_pct, float(f['soc_end_pct'])) for f in baseline['flows']]
-    baseline_replay = attempt('PRIMARY_CONTRACT' if not expanded else 'NEUTRAL_CONTRACT',
-                              candidates,fixed_targets=targets)
-    if baseline_replay['objective_pln'] > baseline['objective_pln']+0.001:
-        raise RuntimeError('ECONOMIC_TARGET_REPLAY_DEGRADED')
-    baseline = baseline_replay
+    if not economic_slots:
+        # Verify the no-sale trajectory under the executor's volume contract.
+        targets = [max(reserve_pct, float(f['soc_end_pct'])) for f in baseline['flows']]
+        baseline_replay = attempt('PRIMARY_CONTRACT' if not expanded else 'NEUTRAL_CONTRACT',
+                                  candidates, fixed_targets=targets)
+        if baseline_replay['objective_pln'] > baseline['objective_pln'] + 0.001:
+            raise RuntimeError('ECONOMIC_TARGET_REPLAY_DEGRADED')
+        baseline = baseline_replay
+        settled = settle_grid_feed(candidates, grid_opportunities(candidates, baseline))
+        if settled is not None:
+            candidates, baseline, economic_slots = settled
+    if trace and economic_slots:
+        trace.add("ECONOMIC_GRID_FEED", "OK",
+                  decisions={str(candidates[i]["slot_start"]): evidence
+                             for i, evidence in economic_slots.items()})
     result = baseline
     # Optional sales cannot create new neutral permissions, relax minima or
     # increase the whole-horizon cost. The same physical model is reused.
@@ -172,9 +224,12 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                 replay = attempt('SALE_CONTRACT',sale_rows,sales=True,fixed_targets=sale_targets)
                 final_assessment = assess_sale_plan_against_no_sale(replay,baseline,candidates,
                     min_margin,capacity_kwh,eta_c,eta_d=eta_d,degradation=degradation)
+                sale_references = grid_opportunities(sale_rows, replay) if economic_slots else {}
                 if (final_assessment['eligible']
-                        and replay['objective_pln'] <= baseline['objective_pln']+1e-9):
+                        and replay['objective_pln'] <= baseline['objective_pln']+1e-9
+                        and economic_slots.keys() <= sale_references.keys()):
                     result = replay
+                    economic_slots = {i: sale_references[i] for i in economic_slots}
         except RuntimeError as exc:
             if trace:
                 trace.add('OPTIONAL_SALE','SKIPPED',reason=str(exc),action='KEEP_NO_SALE_PLAN')
@@ -187,4 +242,5 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                   for i,row in enumerate(original)]
     return dict(rows=final_rows, optimization=result, targets=targets,
                 required=result['effective_required_soc_pcts'],promoted_indices=promoted,
-                expanded=expanded, original_buy_indices=[i for i,r in enumerate(original) if r['buy_window']])
+                expanded=expanded, economic_grid_feed=economic_slots,
+                original_buy_indices=[i for i,r in enumerate(original) if r['buy_window']])

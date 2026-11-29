@@ -11,9 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from battery_supply_policy import GRID_FEED
 from config_service import deye_program_soc_baselines
 from executor_fallback_service import fallback_import_reason
-from hp_profile_service import (DEFAULT_MODE, DHW_MODE, HEAT_MODES, LEGACY_FIELDS,
+from hp_profile_service import (COOL_MODE, DEFAULT_MODE, DHW_MODE, HEAT_MODES, LEGACY_FIELDS,
                                 SEASON_KEY, SEASONS, hp_schedule_details, hp_settings, hp_value,
                                 validate_heating_profile)
 
@@ -304,7 +305,7 @@ def build_executor(a: ExecutorAdapters):
             raise RuntimeError("TOU_CHARGING_WRITE_FAILED:" + ",".join(failed))
         return updates
 
-    def restore_program_targets(all_programs: bool = False) -> list[dict]:
+    def restore_program_targets(all_programs: bool = False, exclude_program=None) -> list[dict]:
         """Restore configured TOU targets; retain failed entries for retry."""
         restore = read_program_restore()
         if all_programs:
@@ -312,6 +313,9 @@ def build_executor(a: ExecutorAdapters):
         restored, pending = [], {}
         baselines = deye_program_soc_baselines(OPTIONS)
         for program_number in restore:
+            if program_number == str(exclude_program):
+                pending[program_number] = True
+                continue
             original = float(baselines[program_number])
             entity_id = f"number.inverter_program_{int(program_number)}_soc"
             response = ha_service_response("number", "set_value", {
@@ -326,7 +330,7 @@ def build_executor(a: ExecutorAdapters):
         write_program_restore(pending)
         return restored
 
-    def restore_program_targets_if_idle() -> list[dict]:
+    def restore_program_targets_if_idle(exclude_program=None) -> list[dict]:
         """Restore only after Deye confirms that neither grid charge nor export is active."""
         grid_state = ha_state("switch.inverter_battery_grid_charging") or {}
         mode_state = ha_state("select.inverter_work_mode") or {}
@@ -339,7 +343,39 @@ def build_executor(a: ExecutorAdapters):
         )
         if not (grid_off and export_off and program_grid_disabled):
             return []
-        return restore_program_targets()
+        return restore_program_targets(exclude_program=exclude_program)
+
+    def apply_economic_grid_feed(plan, now, current_slot):
+        """Keep the battery available while the current plan supplies only load from grid."""
+        grid = ha_state("switch.inverter_battery_grid_charging") or {}
+        mode = ha_state("select.inverter_work_mode") or {}
+        if grid.get("state") != "off" or mode.get("state") in (None, "unknown", "unavailable", "Export First"):
+            record_event("economic_grid_feed_blocked", "executor",
+                         {"slot_start": str(current_slot), "reason": "CHARGING_OR_EXPORT_NOT_CLEARED"},
+                         "WARNING")
+            return
+        try:
+            program = active_tou_program(now, tou_program_snapshot())
+            if not program:
+                raise RuntimeError("ACTIVE_TOU_PROGRAM_UNAVAILABLE")
+            program_id = int(program["program"])
+            charging = ha_state(f"select.inverter_program_{program_id}_charging") or {}
+            if charging.get("state") != "Disabled":
+                set_active_program_charging(now, "Disabled")
+            # Clear a previous TOU program at a boundary while leaving the
+            # current one in the existing restart-safe restore registry.
+            restore = read_program_restore()
+            old_programs = {key: pending for key, pending in restore.items() if key != str(program_id)}
+            if old_programs:
+                restore_program_targets_if_idle(exclude_program=program_id)
+            result = set_active_program_target(now, 100)
+            if not result.get("already_set"):
+                record_event("economic_grid_feed_applied", "executor", {
+                    **result, "slot_start": str(current_slot), "plan_run_id": plan.get("plan_run_id"),
+                })
+        except RuntimeError as exc:
+            record_event("economic_grid_feed_failed", "executor",
+                         {"slot_start": str(current_slot), "reason": str(exc)}, "ERROR")
 
     def apply_planned_tou_bridge_override(cur, now: datetime,
                                           current_slot: datetime) -> dict | None:
@@ -1150,12 +1186,14 @@ def build_executor(a: ExecutorAdapters):
                     continue
                 if command["process_name"] == "SELL_BAT" and command["decision"] == "ON":
                     live_soc = number(ha_state("sensor.inverter_battery"))
-                    cur.execute("""SELECT soc_floor_pct FROM ems_gpt_slots
+                    cur.execute("""SELECT soc_floor_pct,grid_policy_planned FROM ems_gpt_slots
                       WHERE slot_start=%s LIMIT 1""", (current_slot,))
                     floor_row = cur.fetchone() or {}
                     plan_floor = scalar_number(floor_row.get("soc_floor_pct"))
-                    if live_soc is None or plan_floor is None or live_soc <= plan_floor + 0.01:
-                        reason = ("PLAN_FLOOR_UNAVAILABLE" if live_soc is None or plan_floor is None else
+                    grid_feed = floor_row.get("grid_policy_planned") == GRID_FEED
+                    if grid_feed or live_soc is None or plan_floor is None or live_soc <= plan_floor + 0.01:
+                        reason = ("ECONOMIC_GRID_FEED" if grid_feed else
+                                  "PLAN_FLOOR_UNAVAILABLE" if live_soc is None or plan_floor is None else
                                   f"PLAN_FLOOR_BLOCK: soc_floor={plan_floor:.2f}%")
                         off_entity = process_map.get("OFF")
                         safe_response = ha_service_response("script", "turn_on", {"entity_id": off_entity}) \
@@ -1262,7 +1300,7 @@ def build_executor(a: ExecutorAdapters):
                 # Alternate modes require the Panasonic selector itself. The
                 # default mode still uses the existing mapped ON/OFF scripts.
                 if command["process_name"] == "HP_HEAT_DHW" and hp_mode != DEFAULT_MODE:
-                    if hp_mode not in (*HEAT_MODES, DHW_MODE):
+                    if hp_mode not in (*HEAT_MODES, DHW_MODE, COOL_MODE):
                         response = None
                     else:
                         entity_id = "select.panasonic_heat_pump_main_operating_mode_state"
@@ -1312,7 +1350,8 @@ def build_executor(a: ExecutorAdapters):
             # Scripts are binary for the duration of a slot. Re-check the live
             # SOC every scheduler minute so a partial final slot stops at the
             # quantitative SOC endpoint produced by PPD.
-            cur.execute("""SELECT soc_end_plan_pct,soc_charge_target_pct,soc_target_pct
+            cur.execute("""SELECT soc_end_plan_pct,soc_charge_target_pct,soc_target_pct,
+              grid_policy_planned,plan_stage,plan_run_id,planned_buy_kwh,planned_sell_kwh
               FROM ems_gpt_slots
               WHERE slot_start=%s LIMIT 1""", (current_slot,))
             plan = cur.fetchone() or {}
@@ -1376,7 +1415,13 @@ def build_executor(a: ExecutorAdapters):
             # Outside active BUY/SELL, programs 5/6 may follow the published
             # native-load trajectory only when a near same-day BUY and the
             # protected daily close are both present in the same plan version.
-            apply_planned_tou_bridge_override(cur, now, current_slot)
+            if (plan.get("grid_policy_planned") == GRID_FEED
+                    and plan.get("plan_stage") == "PUBLISHED" and plan.get("plan_run_id")
+                    and all(scalar_number(plan.get(key)) == 0.0
+                            for key in ("planned_buy_kwh", "planned_sell_kwh"))):
+                apply_economic_grid_feed(plan, now, current_slot)
+            else:
+                apply_planned_tou_bridge_override(cur, now, current_slot)
         return {"status": "DISPATCHED", "dispatched": dispatched}
     
     

@@ -16,11 +16,11 @@ class ProfilePlanningTests(unittest.TestCase):
             self.temperature_queries = []
 
         def execute(self, sql, args):
-            if "AND actual_temperature_c<%s" in sql:
-                self.temperature_queries.append(args)
+            if "AND actual_temperature_c" in sql:
+                self.temperature_queries.append((sql, args))
 
         def fetchone(self):
-            return {"below_now": self.observed_cold_slots}
+            return {"qualifying_now": self.observed_cold_slots}
 
         def fetchall(self):
             return []
@@ -59,11 +59,33 @@ class ProfilePlanningTests(unittest.TestCase):
         cold, cursor = self.plan(settings, observed_cold_slots=4)
         self.assertEqual(cold["hp_profile"].mode, "Auto(Heat)+DHW")
         self.assertEqual(cold["hp_selected_indices"], {28, 29, 30, 31, 48, 49, 50, 51})
-        query = cursor.temperature_queries[0]
+        sql, query = cursor.temperature_queries[0]
+        self.assertIn("actual_temperature_c<%s", sql)
         self.assertEqual(query[1:3], (datetime(2026, 11, 28, 21), datetime(2026, 11, 29, 5)))
         self.assertEqual(query[-1], 5.0)
         warm, _ = self.plan(settings, observed_cold_slots=3)
         self.assertEqual(warm["hp_selected_indices"], set())
+
+    def test_summer_cooling_uses_upper_threshold_and_only_configured_windows(self):
+        settings = {
+            "hp_heating_season": "summer", "hp_summer_mode": "Cool+DHW",
+            "hp_summer_hours": 2, "hp_summer_windows": "16:00-18:00",
+            "hp_summer_temperature_enabled": True, "hp_summer_temperature_c": 27,
+            "hp_summer_temperature_from": "10:00", "hp_summer_temperature_to": "15:00",
+        }
+        validate_heating_profile(settings, "summer")
+        planned, cursor = self.plan(settings, observed_cold_slots=3)
+        self.assertEqual(planned["hp_selected_indices"], set(range(64, 72)))
+        self.assertTrue(planned["hp_profile"].is_cooling)
+        sql, args = cursor.temperature_queries[0]
+        self.assertIn("actual_temperature_c>%s", sql)
+        self.assertEqual(args[-1], 27)
+        self.assertEqual(self.plan(settings, observed_cold_slots=2)[0]["hp_selected_indices"], set())
+        dhw_only = {**settings, "hp_summer_mode": "DHW only"}
+        validate_heating_profile(dhw_only, "summer")
+        self.assertEqual(self.plan(dhw_only)[0]["hp_selected_indices"], set())
+        with self.assertRaisesRegex(ValueError, "dodatniej liczby"):
+            validate_heating_profile({**settings, "hp_summer_hours": 0}, "summer")
 
     def test_overnight_window_is_one_continuous_cycle(self):
         start = datetime(2026, 11, 29, 20)

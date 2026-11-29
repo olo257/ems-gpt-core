@@ -1,6 +1,8 @@
 """Shared physical slot balance used by status and diagnostics."""
 from __future__ import annotations
 
+from battery_supply_policy import GRID_FEED
+
 
 def calculate_slot_energy_balance(row: dict, eta_c: float, eta_d: float) -> dict:
     """Return a consistent AC-side supply/demand balance for one plan slot."""
@@ -46,7 +48,8 @@ def calculate_slot_energy_balance(row: dict, eta_c: float, eta_d: float) -> dict
         "supply_kwh": round(supply, 6),
         "demand_kwh": round(demand, 6),
         "difference_kwh": round(supply - demand, 6),
-        "unplanned_grid_load_kwh": round(grid_load, 6),
+        "economic_grid_feed_kwh": round(grid_load, 6) if row.get("grid_policy_planned") == GRID_FEED else 0.0,
+        "unplanned_grid_load_kwh": 0.0 if row.get("grid_policy_planned") == GRID_FEED else round(grid_load, 6),
     }
 
 

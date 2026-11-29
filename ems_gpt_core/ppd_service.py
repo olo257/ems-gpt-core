@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from battery_supply_policy import GRID_FEED
+
 import json
 import uuid
 from dataclasses import dataclass
@@ -338,6 +340,7 @@ def build_ppd_runner(a: PpdAdapters):
                 grid_policy = str(row.get("grid_policy_planned") or "NEUTRAL")
                 export_policy = str(row.get("export_policy_planned") or "NEUTRAL")
                 recommendation = ("Zakup ładowanie" if buy > threshold else
+                    "Zasilanie z sieci — tańsze niż bateria" if grid_policy == GRID_FEED else
                     "Sprzedaż z baterii" if sell > threshold else "Sprzedaż PV" if pv_export > threshold else
                     "Ładowanie PV" if float(row.get("planned_battery_charge_kwh") or 0.0) > threshold else
                     "Autokonsumpcja PV" if float(row.get("forecast_pv_total_kwh") or 0.0) > threshold else

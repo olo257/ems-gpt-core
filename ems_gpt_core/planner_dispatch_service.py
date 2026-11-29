@@ -448,12 +448,17 @@ def morning_energy_coverage(
         if boundary <= start:
             continue
         dummy = dict(forecast_load_kwh=0., forecast_pv_total_kwh=0., buy_window=False, sale_window=False)
+        bridge_rows = [
+            dict(rows[i], forecast_load_kwh=rows[i]["forecast_pv_total_kwh"], forecast_heat_pump_load_kwh=0)
+            if flows[i].get("economic_grid_feed") else rows[i]
+            for i in range(start, boundary)
+        ]
         required = replenishment_soc_requirements(
-            [dummy]+rows[start:boundary], capacity_kwh, reserve_pct, buffer_pct,
+            [dummy]+bridge_rows, capacity_kwh, reserve_pct, buffer_pct,
             eta_c, eta_d, max_power_kw, slot_minutes, uncertainty_weight)[0]
         available = float(flows[start]['soc_start_pct'])
         grid_load = sum(float(flows[i].get('grid_load_kwh') or 0.)
-                        for i in morning if i < boundary
+                        for i in morning if i < boundary and not flows[i].get("economic_grid_feed")
                         and float(flows[i].get('grid_charge_kwh') or 0.) <= threshold_kwh
                         and float(flows[i].get('grid_load_kwh') or 0.) > threshold_kwh)
         shortage = max(0., required-available)
@@ -548,11 +553,9 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
         if value and (index + 1 == len(buy_permissions) or not buy_permissions[index + 1])
     }
     target_due_indices = buy_window_ends if target_due_indices is None else set(target_due_indices)
-    # Pass 4 never commands grid purchases for household consumption or to
-    # preserve energy for later sale. Unavoidable physical load residual at the
-    # discharge-power ceiling or technical reserve is tracked separately from
-    # grid charging and is never a planned BUY. Battery buy/sell economics use
-    # FIFO cost basis and the sale-versus-no-sale counterfactual below.
+    # Direct load supply is separate from battery purchases. The only permitted
+    # routes are physical residual load, load while charging in BUY, and the
+    # verified economic anti-discharge decision.
     predecessors: list[dict[int, tuple[int, dict]]] = []
     effective_target_pcts: list[float] = []
     buy_target_shortfalls = []
@@ -565,6 +568,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
         load = max(0.0, float(row.get("forecast_load_kwh") or 0.0))
         load += max(0.0, float(row.get("forecast_heat_pump_load_kwh") or 0.0))
         surplus, deficit = max(0.0, pv-load), max(0.0, load-pv)
+        economic_grid_feed = bool(row.get("economic_grid_feed"))
         floor_pct = max(reserve, min(100.0, float(sale_floor_pct[index])))
         target_pct = (float(max_soc_pct) if minimum_soc_targets is None else
                       max(reserve, min(float(max_soc_pct),
@@ -601,6 +605,8 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
             for next_unit in range(max(lower_state, current_unit-max_down),
                                    min(last_unit, current_unit+max_up)+1):
                 delta = (next_unit-current_unit) * unit_kwh
+                if economic_grid_feed and delta < 0:
+                    continue
                 pv_to_bat = grid_charge = battery_to_load = battery_sell = 0.0
                 if delta >= 0.0:
                     charge_input = delta / eta_c
@@ -665,9 +671,9 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                 )
                 if (grid_load > unit_kwh * eta_d + 1e-9
                         and not unavoidable_grid_load
-                        and not grid_load_during_buy_charge):
+                        and not grid_load_during_buy_charge and not economic_grid_feed):
                     continue
-                if forbid_reserve_grid_load and not grid_load_during_buy_charge:
+                if forbid_reserve_grid_load and not (grid_load_during_buy_charge or economic_grid_feed):
                     # Only an actual discharge-power bottleneck is physically
                     # unavoidable. Reaching reserve after an avoidable cheap
                     # charge omission must make this route infeasible.
@@ -675,7 +681,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                     if grid_load > physical_residual + unit_kwh*eta_d + 1e-9:
                         continue
                 voluntary_grid_load = (
-                    0.0 if unavoidable_grid_load else max(0.0, grid_load))
+                    0.0 if unavoidable_grid_load or economic_grid_feed else max(0.0, grid_load))
                 # The physical site limit still applies to total imports.
                 if grid_load + grid_charge > max_grid_slot_kwh + 1e-9:
                     continue
@@ -730,6 +736,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                         "battery_discharge_internal_kwh": battery_discharge,
                         "battery_charge_internal_kwh": battery_charge_internal,
                         "voluntary_grid_load_kwh": voluntary_grid_load,
+                        "economic_grid_feed": economic_grid_feed,
                         "pv_export_kwh": pv_export, "pv_curtail_kwh": pv_curtail,
                         "slot_cost_pln": slot_cost})
         if not next_costs:

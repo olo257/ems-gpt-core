@@ -185,7 +185,7 @@ class ExecutorServiceTests(unittest.TestCase):
                 return []
             def fetchone(self):
                 if "FROM ems_gpt_hp_schedule h" in self.sql:
-                    return {"heat_pump_window": 1, "reason_json": '{"mode": "Auto(Heat)+DHW"}'}
+                    return {"heat_pump_window": 1, "reason_json": '{"mode": "Cool+DHW"}'}
                 return None
 
         class Connection:
@@ -210,7 +210,7 @@ class ExecutorServiceTests(unittest.TestCase):
             self.assertEqual(service.dispatch_ready_commands()["dispatched"], 1)
         self.assertEqual(calls, [
             ("select", "select_option", {"entity_id": "select.panasonic_heat_pump_main_operating_mode_state",
-                                        "option": "Auto(Heat)+DHW"}),
+                                        "option": "Cool+DHW"}),
             ("switch", "turn_on", {"entity_id": "switch.panasonic_heat_pump_main_heatpump_state"}),
         ])
 

@@ -46,6 +46,13 @@ class ComponentTests(unittest.TestCase):
         self.assertAlmostEqual(sum(result[k] for k in ('house_kwh','heat_kwh','dhw_kwh')),2-.3)
         self.assertIsNone(split_slot(raw(NOW,actual_load_kwh=2,pv_cwu_on=1)))
 
+    def test_measured_cooling_is_subtracted_from_the_household_base(self):
+        row = raw(NOW, actual_load_kwh=1.75, actual_cooling_consumed_kwh=.5,
+                  actual_dhw_consumed_kwh=.25)
+        result = split_slot(row)
+        self.assertEqual(result["cooling_kwh"], .5)
+        self.assertEqual(result["house_kwh"], 1.0)
+
     def test_missing_quality_and_unmetered_flexible_load_do_not_become_zero(self):
         for changes in ({'pv_cwu_on':1},{'actual_dhw_consumed_kwh':None},
                         {'sample_count':3},{'coverage_pct':20},

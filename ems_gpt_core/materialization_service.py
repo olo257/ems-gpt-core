@@ -187,10 +187,10 @@ def build_materializations(a: MaterializationAdapters):
                         # unavailable rather than borrowing HP consumption.
                         "PV_CWU": None,
                         "PV_EV": round(ev_energy, 6),
-                        # HP_HEAT_DHW represents space heating. DHW energy is
+                        # HP_HEAT_DHW represents space conditioning. DHW energy is
                         # tracked separately and must not create a false
                         # external/manual heating state.
-                        "HP_HEAT_DHW": round(hp_heat_cons, 6),
+                        "HP_HEAT_DHW": round(hp_heat_cons + hp_cool_cons, 6),
                     }
                     cur.execute("""SELECT d.process_name,d.eligible,d.decision,o.requested_state,
                       o.override_id,o.requested_by,o.reason override_reason,o.valid_until override_valid_until
@@ -612,8 +612,9 @@ def build_materializations(a: MaterializationAdapters):
         preserved = 0
         blocked = 0
         with db() as conn, conn.cursor() as cur:
-            cur.execute("""SELECT slot_start,forecast_load_kwh FROM ems_gpt_slots
-              WHERE slot_start>=%s AND actual_recorded_at IS NULL ORDER BY slot_start""", (cutoff,))
+            cur.execute("""SELECT s.slot_start,s.forecast_load_kwh,f.evidence_json previous_evidence
+              FROM ems_gpt_slots s LEFT JOIN ems_gpt_core_consumption_forecasts f ON f.slot_start=s.slot_start
+              WHERE s.slot_start>=%s AND s.actual_recorded_at IS NULL ORDER BY s.slot_start""", (cutoff,))
             future = list(cur.fetchall())
             if not future:
                 return 0
@@ -697,6 +698,11 @@ def build_materializations(a: MaterializationAdapters):
                         status = "BLOCKED_NO_NEARBY_FALLBACK"
                         evidence["fallback_source"] = "NONE"
                         blocked += 1
+                if not preserve_slot_forecast and valid:
+                    evidence["cooling_free_base"] = True
+                elif status == "PRESERVED_EXISTING_FORECAST":
+                    previous_evidence = json.loads(row.get("previous_evidence") or "{}")
+                    evidence["cooling_free_base"] = previous_evidence.get("cooling_free_base") is True
                 cur.execute("""INSERT INTO ems_gpt_core_consumption_forecasts
                   (slot_start,batch_id,model_version,generated_at,house_kwh,dhw_kwh,
                    heat_profile_json,sample_count,status,evidence_json)

@@ -209,11 +209,13 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
     max_gap_slots = int(profile.max_break_hours * 4)
     hp_fallback_kw = max(0.0, float(options.get("hp_planned_power_kw", 1.5)))
     hp_history_start = min(day_values) - timedelta(days=28) if day_values else now.date()
-    cur.execute("""SELECT local_day,actual_heating_consumed_kwh
+    hp_meter = ("actual_cooling_consumed_kwh" if profile.is_cooling
+                else "actual_heating_consumed_kwh")
+    cur.execute(f"""SELECT local_day,{hp_meter} actual_heating_consumed_kwh
       FROM ems_gpt_slots WHERE local_day>=%s AND local_day<%s
         AND actual_recorded_at IS NOT NULL AND plan_published=1
         AND execution_reason LIKE 'CORE_TELEMETRY_%%'
-        AND actual_heating_consumed_kwh>0.02""",
+        AND {hp_meter}>0.02""",
         (hp_history_start, min(day_values) if day_values else now.date()))
     hp_heating_history = list(cur.fetchall())
     hp_history_weights = {
@@ -227,7 +229,7 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
             hp_heating_history, day_value, hp_history_weights, hp_fallback_kw)
         planned_hp_kw_by_day[day_value] = max(0.0, float(hp_power["power_kw"]))
         record_event("historical_hp_power_forecast", "planner", {
-            "planning_day": str(day_value),
+            "planning_day": str(day_value), "hp_mode": profile.mode,
             "planned_power_kw": round(planned_hp_kw_by_day[day_value], 3),
             **hp_power,
         })
@@ -240,7 +242,7 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
         day_key = str(day_value)
         if (not required_slots or profile.mode == DHW_MODE
                 or (profile.temperature_enabled and not hp_temperature_eligible(
-                    counts.get(day_value, {}).get("below_now", 0), profile.temperature_samples))):
+                    counts.get(day_value, {}).get("qualifying_now", 0), profile.temperature_samples))):
             continue
         indexed_rows = [(index, row) for index, row in enumerate(rows)
                         if profile.workday(row["slot_start"]) == day_value]
@@ -296,11 +298,11 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
     cur.execute("""SELECT * FROM ems_gpt_core_consumption_forecasts
       WHERE slot_start>=%s ORDER BY slot_start""", (cutoff,))
     component_rows = {item["slot_start"]: item for item in cur.fetchall()}
-    previous_loads = {item["slot_start"]: item.get("forecast_heat_pump_load_kwh")
-                      for item in source}
+    previous_loads = ({} if profile.is_cooling else {
+        item["slot_start"]: item.get("forecast_heat_pump_load_kwh") for item in source})
     component_heat = {}
     selected_times = [rows[i]["slot_start"] for i in sorted(hp_selected_indices)]
-    if selected_times:
+    if selected_times and not profile.is_cooling:
         evidence = component_rows.get(selected_times[0]) or {}
         heat_curve = json.loads(evidence.get("heat_profile_json") or "null")
         if heat_curve:
@@ -313,7 +315,9 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
         "run_id": run_id,
         "batch_ids": sorted({item["batch_id"] for item in component_rows.values()}),
         "profiled_heat_slots": len(component_heat),
-        "heat_fallback": "PRESERVE_PREVIOUS_OR_HISTORICAL_POWER" if not component_heat else None})
+        "hp_mode": profile.mode,
+        "heat_fallback": ("COOLING_HISTORICAL_POWER_OR_CONFIG" if profile.is_cooling else
+                          "PRESERVE_PREVIOUS_OR_HISTORICAL_POWER" if not component_heat else None)})
     return {
         "dhw_profile": dhw_profile,
         "hp_profile": profile,

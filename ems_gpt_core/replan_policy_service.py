@@ -1,7 +1,7 @@
 """Cheap event checks; full optimization runs only at market boundaries or faults."""
 from __future__ import annotations
 
-from hp_profile_service import SEASON_KEY, heating_profile, hp_schedule_details, temperature_counts
+from hp_profile_service import DHW_MODE, SEASON_KEY, heating_profile, hp_schedule_details, temperature_counts
 
 import math
 from datetime import datetime, timedelta
@@ -102,10 +102,11 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if delta >= float(options.get("replan_forecast_change_kwh", 1.)) and delta >= baseline*float(
                 options.get("replan_forecast_change_fraction", .2)):
             reasons.append(key.upper()+"_FORECAST_CHANGED")
-    minimum = heating_profile(options).temperature_samples
-    if any(int(r.get("below_now") or 0) >= minimum
-           and int(r.get("below_at_publication") or 0) < minimum for r in heating_counts):
-        reasons.append("HP_HEATING_QUALIFIED")
+    profile = heating_profile(options)
+    minimum = profile.temperature_samples
+    if any(int(r.get("qualifying_now") or 0) >= minimum
+           and int(r.get("qualifying_at_publication") or 0) < minimum for r in heating_counts):
+        reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
             "forecast_changes_kwh": changes, "buy_completion": buy_check}
 
@@ -138,7 +139,7 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
         profile = heating_profile(options)
         days = (start.date(), (start + timedelta(days=1)).date())
         heating = (temperature_counts(cur, profile, days, now, publication)
-                   if profile.temperature_enabled and profile.hours else {})
+                   if profile.temperature_enabled and profile.hours and profile.mode != DHW_MODE else {})
         profile_changed = False
         if SEASON_KEY in options:
             cur.execute("SELECT reason_json FROM ems_gpt_hp_schedule WHERE slot_start=%s", (start,))

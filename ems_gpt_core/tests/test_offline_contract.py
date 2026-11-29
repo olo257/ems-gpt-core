@@ -206,7 +206,7 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_sale_is_optional_and_cannot_expand_buy_permissions(self):
         policy = MODULE_SOURCES['planner_policy_service.py']
-        self.assertIn("baseline = attempt('PRIMARY_BUY',original)", policy)
+        self.assertIn("baseline = attempt('PRIMARY_BUY', original)", policy)
         self.assertIn("except EnergyInfeasible as primary_error:", policy)
         self.assertIn("assessment['eligible']", policy)
         self.assertNotIn("enforced_daily_required[failed_index] =", MODULE_SOURCES['planner_service.py'])
@@ -479,7 +479,7 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_rce_and_battery_import_regressions(self):
         self.assertIn('{"sell":raw,"buy":raw+margin', SOURCE)
-        self.assertIn('grid_policy="BUY_ALLOWED" if buy>flow_threshold',
+        self.assertIn('"BUY_ALLOWED" if buy > flow_threshold',
                       MODULE_SOURCES["planner_service.py"])
         self.assertNotIn("PPD_VOLUNTARY_GRID_LOAD_NOT_NEUTRAL", SOURCE)
         self.assertNotIn("VOLUNTARY_GRID_LOAD_WITHOUT_BATTERY_CHARGE", SOURCE)
@@ -604,7 +604,7 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_heat_dhw_uses_actual_garden_temperature_and_configured_threshold(self):
         for marker in ("night_heating_threshold_c", "hp_temperature_eligible",
-                       "temperature_counts(cur, profile", "AND actual_temperature_c<%s",
+                       "temperature_counts(cur, profile", "AND actual_temperature_c{operator}%s",
                        "profile.temperature_samples", "slot_start<=%s"):
             self.assertIn(marker, SOURCE)
         self.assertNotIn("MIN(forecast_temperature_c) night_min", SOURCE)
@@ -616,7 +616,7 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_dhw_energy_cannot_mark_space_heating_as_running(self):
         materialization = MODULE_SOURCES["materialization_service.py"]
-        self.assertIn('"HP_HEAT_DHW": round(hp_heat_cons, 6)', materialization)
+        self.assertIn('"HP_HEAT_DHW": round(hp_heat_cons + hp_cool_cons, 6)', materialization)
         self.assertNotIn('"HP_HEAT_DHW": round(hp_heat_cons + dhw_energy, 6)', materialization)
 
     def test_hp_planning_is_independent_from_ppd_and_execution_overrides(self):

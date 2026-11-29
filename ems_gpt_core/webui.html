@@ -142,9 +142,9 @@ async function loadConsumptionForecast(){
  const fmt=v=>Number.isFinite(v)?v.toFixed(3):'—';
  thead.innerHTML='<tr><th colspan="4">Ostatnie '+plot.length+' slotów · <span style="color:#38d2ab">— Prognoza</span> · <span style="color:#ffbb60">— Wykonanie</span></th></tr>';
  tbody.innerHTML='<tr><td colspan="4" style="padding:0">'+graph+'</td></tr><tr><td>MAE '+fmt(mae)+' kWh/slot</td><td>Bias '+fmt(bias)+' kWh/slot</td><td>WAPE '+(Number.isFinite(wape)?wape.toFixed(1)+'%':'—')+'</td><td>Par pomiarowych: '+paired.length+'</td></tr>'+
- '<tr><th>Slot</th><th>Dom plan / wykonanie</th><th>HEAT plan</th><th>DHW informacyjnie</th></tr>'+
+ '<tr><th>Slot</th><th>Dom plan / wykonanie</th><th>Ogrz. / chłodz. plan</th><th>DHW informacyjnie</th></tr>'+
  [...vals].reverse().map(v=>'<tr><td>'+escapeHtml(v.slot)+'</td><td>'+fmt(v.plan)+' / '+fmt(v.actual)+'</td><td>'+fmt(v.heat)+'</td><td>'+fmt(v.dhw)+'</td></tr>').join('');
- tableRefresh.textContent='Wykonanie to całkowite zużycie; prognoza zawiera dom i dodatkowy HEAT, lecz nie uwzględnia oddzielnie EV. Metryki są diagnostyczne i nie sterują SOC.';
+ tableRefresh.textContent='Wykonanie to całkowite zużycie; prognoza zawiera dom i dodatkowe ogrzewanie lub chłodzenie, lecz nie uwzględnia oddzielnie EV. Metryki są diagnostyczne i nie sterują SOC.';
 }
 
 function energyDashboardChart(rows,series,height=245){
@@ -193,9 +193,9 @@ async function loadEnergyDashboard(){
  {key:'planned_buy_kwh',label:'Zakup',color:'#9862e9'},
  {key:'soc_end_plan_pct',label:'SOC (%) — prawa skala',color:'#f7f7f7'}],300));
  const charts='<div class="energy-two">'+
- section('Prognoza zużycia (kWh/15 min)',energyDashboardChart(data,[{key:'forecast_load_kwh',label:'Dom',color:'#4e9bd6'},{key:'forecast_heat_pump_load_kwh',label:'HEAT',color:'#fa8b35'},{key:'forecast_heat_pump_dhw_load_kwh',label:'DHW',color:'#ef5264'}]))+
+ section('Prognoza zużycia (kWh/15 min)',energyDashboardChart(data,[{key:'forecast_load_kwh',label:'Dom',color:'#4e9bd6'},{key:'forecast_heat_pump_load_kwh',label:'Ogrzewanie / chłodzenie',color:'#fa8b35'},{key:'forecast_heat_pump_dhw_load_kwh',label:'DHW',color:'#ef5264'}]))+
  section('Prognoza PV (kWh/15 min)',energyDashboardChart(data,[{key:'forecast_pv1_kwh',label:'PV1',color:'#1fc775'},{key:'forecast_pv2_kwh',label:'PV2',color:'#8de5a5'},{key:'forecast_pv_total_kwh',label:'PV razem',color:'#f2c04c'}]))+'</div>';
- const stat='<div class="energy-three">'+section('Zużycie energii',card('Dom',fmt(load)+' kWh','')+card('HEAT',fmt(heat)+' kWh',''))+
+ const stat='<div class="energy-three">'+section('Zużycie energii',card('Dom',fmt(load)+' kWh','')+card('Ogrz. / chłodz.',fmt(heat)+' kWh',''))+
  section('Źródła energii',card('PV prognoza',fmt(pv)+' kWh','')+card('Zakup',fmt(buy)+' kWh',''))+
  section('Koszty energii',card('Wynik szacunkowy',fmt(money)+' zł','Nie obejmuje opłat stałych'))+'</div>';
  const schedule=section('Harmonogram działań (15 min)', '<div class="energy-scroll"><table><thead><tr><th>Slot</th><th>Okno</th><th>PV kWh</th><th>Zużycie kWh</th><th>Zakup kWh</th><th>Eksport kWh</th><th>SOC koniec</th></tr></thead><tbody>'+data.map(r=>'<tr><td>'+escapeHtml(String(r.slot_start))+'</td><td>'+escapeHtml(String(r.market_window||'—'))+'</td><td>'+fmt(n(r,'forecast_pv_total_kwh'))+'</td><td>'+fmt(n(r,'forecast_load_kwh')+n(r,'forecast_heat_pump_load_kwh'))+'</td><td>'+fmt(n(r,'planned_buy_kwh'))+'</td><td>'+fmt(n(r,'planned_sell_kwh')+n(r,'planned_pv_export_kwh'))+'</td><td>'+fmt(Number(r.soc_end_plan_pct))+'%</td></tr>').join('')+'</tbody></table></div>');
@@ -213,7 +213,7 @@ async function loadEconomicProduction(){
   -num(s.planned_buy_kwh)*num(s.price_buy_pln_kwh),0);
  const groups=[['PV',sum('forecast_pv_total_kwh'),'kWh'],
  ['Zużycie domu',sum('forecast_load_kwh'),'kWh'],
- ['Ogrzewanie dodatkowe',sum('forecast_heat_pump_load_kwh'),'kWh'],
+ ['Ogrzewanie / chłodzenie dodatkowe',sum('forecast_heat_pump_load_kwh'),'kWh'],
  ['Ładowanie baterii',sum('planned_battery_charge_kwh'),'kWh'],
  ['Rozładowanie baterii',sum('planned_battery_discharge_kwh'),'kWh'],
  ['Zakup z sieci',sum('planned_buy_kwh'),'kWh'],
