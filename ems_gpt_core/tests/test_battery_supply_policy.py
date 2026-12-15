@@ -41,7 +41,7 @@ class BatterySupplyTests(unittest.TestCase):
                                            capacity_kwh=10, max_grid_kwh=3)
         self.assertEqual(set(candidates), {0})
 
-    def test_planner_uses_grid_when_cheaper_without_buy_or_discharge(self):
+    def test_historical_cost_alone_does_not_authorize_grid_supply(self):
         slots = [slot(0, .8), slot(1, 1.4)]
         plan = solve_buy_policy(slots, initial_soc_pct=80, capacity_kwh=10, reserve_pct=10,
                                eta_c=.8, eta_d=.9, degradation=0, min_margin=.05,
@@ -49,13 +49,13 @@ class BatterySupplyTests(unittest.TestCase):
                                required_soc_pcts=[10, 10], sale_floor_pcts=[100, 100],
                                initial_inventory=BatteryInventory(grid_kwh=4, grid_cost_pln=5,
                                                                  pv_kwh=4, pv_cost_pln=1))
-        direct, battery = plan["optimization"]["flows"]
+        first, second = plan["optimization"]["flows"]
         self.assertEqual(plan["rows"][0]["market_window"], "NEUTRAL")
-        self.assertEqual(direct["grid_charge_kwh"], 0)
-        self.assertEqual(direct["battery_discharge_internal_kwh"], 0)
-        self.assertAlmostEqual(direct["grid_load_kwh"], .6)
-        self.assertGreater(battery["battery_to_load_kwh"], 0)
-        self.assertEqual(set(plan["economic_grid_feed"]), {0})
+        self.assertEqual(first["grid_charge_kwh"], 0)
+        self.assertLess(first["grid_load_kwh"], 0.01)
+        self.assertGreater(first["battery_to_load_kwh"], 0)
+        self.assertGreater(second["battery_to_load_kwh"], 0)
+        self.assertEqual(plan["economic_grid_feed"], {})
 
     def test_grid_feed_preserves_required_close_without_opening_extra_buy(self):
         plan = solve_buy_policy(

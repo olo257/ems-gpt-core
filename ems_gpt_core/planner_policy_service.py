@@ -1,4 +1,4 @@
-"""Solve original BUY first; admit NEUTRAL only after real infeasibility.
+"""Solve original BUY first, then admit NEUTRAL for feasibility or savings.
 
 The economic target is an output of dispatch, never a price-blind input cap.
 Every solve uses the same load/PV model and unchanged hard close requirements.
@@ -16,6 +16,14 @@ from planner_validation_service import strict_database_bool
 
 class EnergyInfeasible(RuntimeError):
     pass
+
+
+def improves_dispatch(candidate, baseline):
+    """Require a meaningful saving without reducing the ending battery inventory."""
+    return (
+        candidate["objective_pln"] < baseline["objective_pln"] - 0.001
+        and candidate["flows"][-1]["soc_end_pct"] >= baseline["flows"][-1]["soc_end_pct"] - 1e-9
+    )
 
 
 def horizon_charge_caps(rows, required_pcts, terminal_soc_pct, capacity_kwh,
@@ -127,7 +135,60 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
             candidate_rows, flows, initial_inventory, eta_c=eta_c, eta_d=eta_d,
             capacity_kwh=capacity_kwh, max_grid_kwh=max_grid_import_kw * slot_minutes / 60)
 
-    def settle_grid_feed(candidate_rows, proposed):
+    def neutral_indices(candidate_rows):
+        return {
+            i for i, row in enumerate(candidate_rows)
+            if row.get("market_window") == "NEUTRAL"
+            and row.get("price_buy_pln_kwh") is not None
+            and not strict_database_bool(row.get("buy_window", False), "buy_window")
+            and not strict_database_bool(row.get("sale_window", False), "sale_window")
+        }
+
+    def with_neutral_buys(candidate_rows, selected):
+        return [dict(row, **({"buy_window": True, "market_window": "BUY"} if i in selected else {}))
+                for i, row in enumerate(candidate_rows)]
+
+    def economic_neutral(candidate_rows, baseline):
+        if initial_soc_pct < reserve_pct:
+            return None
+        most_expensive_buy = max(
+            (float(row["price_buy_pln_kwh"])
+             for row, flow in zip(candidate_rows, baseline["flows"], strict=True)
+             if flow["grid_charge_kwh"] > 1e-9 and row.get("price_buy_pln_kwh") is not None),
+            default=-math.inf,
+        )
+        eligible = {i for i in neutral_indices(candidate_rows)
+                    if float(candidate_rows[i]["price_buy_pln_kwh"]) < most_expensive_buy}
+        if not eligible:
+            return None
+        try:
+            trial = attempt("ECONOMIC_NEUTRAL_CANDIDATES", with_neutral_buys(candidate_rows, eligible))
+            if not improves_dispatch(trial, baseline):
+                return None
+            selected = {i for i in eligible if trial["flows"][i]["grid_charge_kwh"] > 1e-9}
+            if not selected:
+                return None
+            promoted_rows = with_neutral_buys(candidate_rows, selected)
+            targets = [max(reserve_pct, float(flow["soc_end_pct"])) for flow in trial["flows"]]
+            replay = attempt("ECONOMIC_NEUTRAL_CONTRACT", promoted_rows, fixed_targets=targets)
+        except EnergyInfeasible as exc:
+            if trace:
+                trace.add("ECONOMIC_NEUTRAL_SELECTION", "SKIPPED", reason=str(exc))
+            return None
+        except RuntimeError as exc:
+            if str(exc) != "ECONOMIC_NEUTRAL_BUDGET_EXHAUSTED_KEEP_BASELINE":
+                raise
+            if trace:
+                trace.add("ECONOMIC_NEUTRAL_SELECTION", "SKIPPED", reason=str(exc))
+            return None
+        if replay["objective_pln"] > trial["objective_pln"] + 0.001 or not improves_dispatch(replay, baseline):
+            return None
+        if trace:
+            trace.add("ECONOMIC_NEUTRAL_SELECTION", "OK", selected_indices=sorted(selected),
+                      baseline_cost_pln=baseline["objective_pln"], selected_cost_pln=replay["objective_pln"])
+        return promoted_rows, replay
+
+    def settle_grid_feed(candidate_rows, proposed, baseline=None):
         if not proposed:
             return None
         verified = None
@@ -142,7 +203,13 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                     raise RuntimeError("ECONOMIC_GRID_FEED_REPLAY_DEGRADED")
                 valid = grid_opportunities(protected, replay)
                 if proposed.keys() <= valid.keys():
-                    verified = protected, replay, {i: valid[i] for i in proposed}
+                    if baseline is None or improves_dispatch(replay, baseline):
+                        verified = protected, replay, {i: valid[i] for i in proposed}
+                    elif trace:
+                        trace.add("ECONOMIC_GRID_FEED_COMPARISON", "REJECTED",
+                                  baseline_cost_pln=baseline["objective_pln"], candidate_cost_pln=replay["objective_pln"],
+                                  baseline_end_soc_pct=baseline["flows"][-1]["soc_end_pct"],
+                                  candidate_end_soc_pct=replay["flows"][-1]["soc_end_pct"])
                     if proposed.keys() == valid.keys():
                         break
                     proposed = valid
@@ -168,14 +235,8 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
         if rescue is not None:
             candidates, baseline, economic_slots = rescue
         else:
-            candidates = copy.deepcopy(original)
-            eligible = []
-            for i,row in enumerate(candidates):
-                if (not strict_database_bool(row.get('buy_window',False),'buy_window')
-                        and not strict_database_bool(row.get('sale_window',False),'sale_window')
-                        and row.get('market_window') == 'NEUTRAL'):
-                    row.update(buy_window=True,market_window='BUY')
-                    eligible.append(i)
+            eligible = sorted(neutral_indices(original))
+            candidates = with_neutral_buys(original, eligible)
             if not eligible:
                 raise EnergyInfeasible('PRIMARY_BUY_INFEASIBLE_NO_NEUTRAL') from primary_error
             # Candidates are permissions inside the optimizer, never durable BUY
@@ -183,8 +244,7 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
             # before each deficit, including power, storage and site limits.
             baseline = attempt('NEUTRAL_CANDIDATES',candidates)
             selected = {i for i in eligible if baseline['flows'][i]['grid_charge_kwh'] > 1e-9}
-            candidates = [dict(row, **({'buy_window':True,'market_window':'BUY'} if i in selected else {}))
-                          for i,row in enumerate(original)]
+            candidates = with_neutral_buys(original, selected)
             baseline = attempt('NEUTRAL_SELECTED',candidates)
             expanded = True
             if trace:
@@ -200,7 +260,12 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
         if baseline_replay['objective_pln'] > baseline['objective_pln'] + 0.001:
             raise RuntimeError('ECONOMIC_TARGET_REPLAY_DEGRADED')
         baseline = baseline_replay
-        settled = settle_grid_feed(candidates, grid_opportunities(candidates, baseline))
+        if not expanded:
+            cheaper_neutral = economic_neutral(candidates, baseline)
+            if cheaper_neutral is not None:
+                candidates, baseline = cheaper_neutral
+                expanded = True
+        settled = settle_grid_feed(candidates, grid_opportunities(candidates, baseline), baseline)
         if settled is not None:
             candidates, baseline, economic_slots = settled
     if trace and economic_slots:
@@ -238,8 +303,7 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
     # considered. Keep original BUY plus only neutral slots with real import.
     promoted = {i for i,row in enumerate(original) if not row['buy_window']
                 and result['flows'][i]['grid_charge_kwh'] > 1e-9}
-    final_rows = [dict(row, **({'buy_window':True,'market_window':'BUY'} if i in promoted else {}))
-                  for i,row in enumerate(original)]
+    final_rows = with_neutral_buys(original, promoted)
     return dict(rows=final_rows, optimization=result, targets=targets,
                 required=result['effective_required_soc_pcts'],promoted_indices=promoted,
                 expanded=expanded, economic_grid_feed=economic_slots,
