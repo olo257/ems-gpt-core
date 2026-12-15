@@ -1,3 +1,11 @@
+## 0.40.92 — koszt zakupów i zasilania z sieci
+
+- Planer może przesunąć ładowanie do tańszego kwadransa NEUTRAL, jeśli
+  po weryfikacji wykonania obniża to koszt i zachowuje końcowy SOC.
+- Przy wykonalnym planie bazowym GRID_FEED wymaga oszczędności w całym
+  horyzoncie bez obniżenia końcowego SOC.
+- Ślad planera zapisuje porównanie kosztów dla decyzji ekonomicznych.
+
 ## 0.40.91 — prognoza ogrzewania i podsumowania zużycia
 
 - Całodobowe ogrzewanie używa ostatnich pomiarów mocy lub historii, gdy
