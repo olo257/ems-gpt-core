@@ -27,12 +27,12 @@ def solve(data,**kwargs):
 
 
 class PrimaryBuyPolicyTests(unittest.TestCase):
-    def test_feasible_primary_never_considers_cheaper_neutral(self):
+    def test_no_neutral_promotion_without_any_planned_purchase(self):
         trace=PlannerTrace('test')
         result=solve(rows([('BUY',.5,.1,0),('NEUTRAL',.1,.5,0)]),trace=trace)
         self.assertFalse(result['expanded'])
         self.assertEqual(result['promoted_indices'],set())
-        self.assertFalse(any(e['stage'].startswith('NEUTRAL') for e in trace.entries))
+        self.assertFalse(any('NEUTRAL' in e['stage'] for e in trace.entries))
 
     def test_primary_deficit_opens_only_used_neutral(self):
         data=rows([('NEUTRAL',.8,0,0),('NEUTRAL',.4,0,0),('SELL',2,1,0),('NEUTRAL',3,.1,0)])

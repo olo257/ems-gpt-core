@@ -109,6 +109,8 @@ def build_planner(a: PlannerAdapters):
 
         def policy_budget_check(stage):
             elapsed = monotonic_clock.monotonic()-started_monotonic
+            if stage.startswith("ECONOMIC_NEUTRAL") and elapsed > planning_budget - 12:
+                raise RuntimeError("ECONOMIC_NEUTRAL_BUDGET_EXHAUSTED_KEEP_BASELINE")
             if stage.startswith("ECONOMIC_GRID_FEED") and elapsed > planning_budget - 12:
                 raise RuntimeError("GRID_FEED_BUDGET_EXHAUSTED_KEEP_BASELINE")
             if stage in ('OPTIONAL_SALE','SALE_CONTRACT') and elapsed > planning_budget-10:
@@ -440,7 +442,7 @@ def build_planner(a: PlannerAdapters):
                    row['forecast_heat_pump_load_kwh'],run_id,row['slot_start']))
             for stage in ('WINDOW_CANDIDATES','LOAD','PV','TARGET_COMMITMENT'):
                 audit_stage(cur,run_id,stage,'OK',len(rows),
-                            'PRIMARY_BUY_THEN_ECONOMIC_NEUTRAL; immutable requirements')
+                            'PRIMARY_BUY_THEN_FEASIBILITY_OR_COST_NEUTRAL; immutable requirements')
             record_event('economic_buy_policy_selected','planner',{
                 'run_id':run_id,'expanded':policy['expanded'],
                 'original_buy_indices':policy['original_buy_indices'],

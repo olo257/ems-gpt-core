@@ -11,7 +11,11 @@ z zamkniętych, zmierzonych slotów i jest wyrównywana do SOC.
 
 Przy niższej cenie sieci i wykonalnym bilansie planer powtarza obliczenia
 z blokadą rozładowania w wybranych kwadransach, a potem ponownie weryfikuje
-wycenę użytej trajektorii. `GRID_FEED` oznacza bezpośrednie zasilanie
+wycenę użytej trajektorii. Przy wykonalnym planie bazowym przyjmuje wariant
+z blokadą tylko wtedy, gdy obniża koszt modelu całego horyzontu o ponad
+0,001 PLN i zachowuje co najmniej końcowy SOC planu bazowego. Gdy plan
+bazowy jest niewykonalny, GRID_FEED może przywrócić wykonalność.
+`GRID_FEED` oznacza bezpośrednie zasilanie
 odbiorów, również poza BUY. Ładowanie z sieci nadal wymaga BUY, a eksport
 energii z baterii w kwadransie GRID_FEED jest blokowany. PV w pierwszej
 kolejności pokrywa zapotrzebowanie odbiorów.
@@ -92,8 +96,13 @@ już produkcyjnym wyborem zakupów.
 1. Pierwsza optymalizacja całego horyzontu używa wyłącznie pierwotnych BUY
    zapisanych przez RCE. PV, dom i HP, sprawności, moc, limit przyłącza,
    skonfigurowane minimum SOC oraz dzienne/końcowe cele są w jednym modelu.
-2. Wyłącznie niewykonalność fizyczna lub celu końcowego otwiera drugi etap.
-   Błąd kodu lub danych nie jest uprawnieniem do promowania NEUTRAL.
+2. Niewykonalność fizyczna lub celu końcowego otwiera etap odzyskiwania.
+   Przy wykonalnym planie można dodatkowo sprawdzić NEUTRAL bez flagi SELL,
+   z ceną niższą od najdroższego planowanego ładowania z sieci. Taki wariant
+   musi po odtworzeniu obniżyć koszt całego horyzontu o ponad 0,001 PLN
+   i zachować co najmniej końcowy SOC planu bazowego. Odzyskiwanie przy SOC
+   poniżej minimum zachowuje pierwszeństwo. Błąd kodu lub danych nie jest
+   uprawnieniem do promowania NEUTRAL.
 3. Drugi etap dopuszcza kandydatów NEUTRAL niezależnie od pory dnia i wybiera
    energię według kosztu całego horyzontu. SELL pozostaje chroniony. Samo
    rozpatrzenie kandydata nie zmienia uprawnień; publikacja obejmuje tylko
