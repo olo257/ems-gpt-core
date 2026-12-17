@@ -154,5 +154,66 @@ class PlannerEconomicChoicesTest(unittest.TestCase):
                 self.assertTrue(all(f["soc_end_pct"] >= 15 - 1e-9 for f in b["flows"]))
 
 
+    def test_real_optimizer_recovers_profitable_subset(self):
+        # Expensive historical inventory: early direct supply competes with
+        # free PV refill, while later direct supply avoids expensive recharge.
+        # Search a fixed, reproducible matrix, not a mocked objective.
+        found = []
+        max_extra = 0
+        worst_overhead = 0.
+        for start in (80, 90, 95):
+            for early in (.85, 1.15, 1.45):
+                for late in (.35, .55, .75):
+                    for pv in (1.25, 2.5):
+                        rows = [slot(0, early, load=1.),
+                                slot(1, early, load=.8),
+                                slot(2, .8, pv=pv),
+                                slot(3, .8, pv=pv),
+                                slot(4, late, load=.8),
+                                slot(5, late, load=.8),
+                                slot(6, 1.75, "BUY"),
+                                slot(7, 1.75, "BUY")]
+                        for row in rows:
+                            row["forecast_heat_pump_load_kwh"] = .1
+                        inventory = BatteryInventory(
+                            grid_kwh=15*start/100,
+                            grid_cost_pln=15*start/100*2.4)
+                        stages = []
+                        def stop(stage):
+                            if stage.startswith("ECONOMIC_GRID_FEED_SUBSET"):
+                                raise RuntimeError("GRID_FEED_BUDGET_EXHAUSTED_KEEP_BASELINE")
+                        def count(stage):
+                            if stage == "ECONOMIC_GRID_FEED_SUBSET":
+                                stages.append(stage)
+                        t = perf_counter()
+                        try:
+                            before = plan(rows, start=start, end=start, capacity=15,
+                                          inventory=inventory, budget_check=stop)
+                        except RuntimeError as exc:
+                            if str(exc).startswith(("No feasible SOC state", "No feasible terminal SOC")):
+                                continue
+                            raise
+                        elapsed_before = perf_counter()-t
+                        t = perf_counter()
+                        after = plan(rows, start=start, end=start, capacity=15,
+                                     inventory=inventory, checkpoint=count)
+                        elapsed_after = perf_counter()-t
+                        max_extra = max(max_extra, len(stages))
+                        worst_overhead = max(worst_overhead, elapsed_after-elapsed_before)
+                        self.assertLessEqual(len(stages), 4)
+                        a,b = before["optimization"],after["optimization"]
+                        self.assertLessEqual(b["objective_pln"], a["objective_pln"]+1e-9)
+                        self.assertGreaterEqual(b["flows"][-1]["soc_end_pct"],
+                                                a["flows"][-1]["soc_end_pct"]-1e-9)
+                        if b["objective_pln"] < a["objective_pln"]-.001:
+                            found.append((start, early, late, pv, a["objective_pln"],
+                                          b["objective_pln"], a["flows"][-1]["soc_end_pct"],
+                                          b["flows"][-1]["soc_end_pct"],
+                                          sorted(after["economic_grid_feed"]), len(stages)))
+        print("GRID_FEED_REAL_SUBSET", len(found), found[:5], flush=True)
+        print("GRID_FEED_SEARCH_MAX", max_extra, worst_overhead, flush=True)
+        self.assertTrue(found, "No physical scenario reproduced subset savings")
+
+
 if __name__ == "__main__":
     unittest.main()
