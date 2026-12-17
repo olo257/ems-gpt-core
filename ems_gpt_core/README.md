@@ -1,6 +1,6 @@
 # EMS-GPT Core
 
-Wersja wydania: **0.40.92**.
+Wersja wydania: **0.40.93**.
 
 Dokumenty obowiązujące:
 
@@ -22,6 +22,8 @@ Najważniejsze reguły wykonawcze:
 - aktywny profil sezonowy HP określa okna ogrzewania lub chłodzenia;
 - `GRID_FEED` zasila odbiory bez rozładowania baterii, gdy cena sieci
   jest niższa od kosztu energii dostępnej z baterii po stratach;
+  po odrzuceniu grupy planer może zweryfikować do czterech podzbiorów,
+  zachowując koszt i końcowy SOC planu bazowego;
 - sprzedaż baterii wymaga dodatniej ceny sprzedaży oraz dodatniego wyniku
   ekonomicznego pełnego wariantu planu;
 - PPD publikuje osobno `SELL_BAT` i `SELL_PV`; niedodatnia cena eksportu
