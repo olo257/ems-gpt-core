@@ -189,37 +189,85 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
         return promoted_rows, replay
 
     def settle_grid_feed(candidate_rows, proposed, baseline=None):
+        # Keep the existing feasibility rescue unchanged. Economic fallback
+        # uses at most six extra candidate evaluations (two solves each).
+        def evaluate(group):
+            protected = [dict(row, economic_grid_feed=i in group)
+                         for i, row in enumerate(candidate_rows)]
+            trial = attempt("ECONOMIC_GRID_FEED", protected)
+            targets = [max(reserve_pct, float(f["soc_end_pct"])) for f in trial["flows"]]
+            replay = attempt("ECONOMIC_GRID_FEED_CONTRACT", protected, fixed_targets=targets)
+            if replay["objective_pln"] > trial["objective_pln"] + 0.001:
+                raise RuntimeError("ECONOMIC_GRID_FEED_REPLAY_DEGRADED")
+            valid = grid_opportunities(protected, replay)
+            return protected, replay, valid
+
         if not proposed:
             return None
         verified = None
+        seen = set()
+        original_proposed = dict(proposed)
+
+        def consider(group):
+            nonlocal verified
+            seen.add(frozenset(group))
+            protected, replay, valid = evaluate(group)
+            if group.keys() <= valid.keys():
+                reference = verified[1] if verified is not None else baseline
+                if reference is None or improves_dispatch(replay, reference):
+                    verified = protected, replay, {i: valid[i] for i in group}
+                elif trace:
+                    trace.add("ECONOMIC_GRID_FEED_COMPARISON", "REJECTED",
+                              selected_indices=sorted(group),
+                              baseline_cost_pln=reference["objective_pln"],
+                              candidate_cost_pln=replay["objective_pln"],
+                              baseline_end_soc_pct=reference["flows"][-1]["soc_end_pct"],
+                              candidate_end_soc_pct=replay["flows"][-1]["soc_end_pct"])
+            return valid
+
         try:
             for _ in range(2):
-                protected = [dict(row, economic_grid_feed=i in proposed)
-                             for i, row in enumerate(candidate_rows)]
-                trial = attempt("ECONOMIC_GRID_FEED", protected)
-                targets = [max(reserve_pct, float(f["soc_end_pct"])) for f in trial["flows"]]
-                replay = attempt("ECONOMIC_GRID_FEED_CONTRACT", protected, fixed_targets=targets)
-                if replay["objective_pln"] > trial["objective_pln"] + 0.001:
-                    raise RuntimeError("ECONOMIC_GRID_FEED_REPLAY_DEGRADED")
-                valid = grid_opportunities(protected, replay)
-                if proposed.keys() <= valid.keys():
-                    if baseline is None or improves_dispatch(replay, baseline):
-                        verified = protected, replay, {i: valid[i] for i in proposed}
-                    elif trace:
-                        trace.add("ECONOMIC_GRID_FEED_COMPARISON", "REJECTED",
-                                  baseline_cost_pln=baseline["objective_pln"], candidate_cost_pln=replay["objective_pln"],
-                                  baseline_end_soc_pct=baseline["flows"][-1]["soc_end_pct"],
-                                  candidate_end_soc_pct=replay["flows"][-1]["soc_end_pct"])
-                    if proposed.keys() == valid.keys():
-                        break
-                    proposed = valid
-                else:
-                    proposed = {i: valid[i] for i in proposed.keys() & valid.keys()}
+                valid = consider(proposed)
+                if proposed.keys() == valid.keys():
+                    break
+                proposed = (valid if proposed.keys() <= valid.keys()
+                            else {i: valid[i] for i in proposed.keys() & valid.keys()})
                 if not proposed:
                     break
         except RuntimeError as exc:
             if trace:
                 trace.add("ECONOMIC_GRID_FEED", "SKIPPED", reason=str(exc))
+            if not isinstance(exc, EnergyInfeasible):
+                return verified
+
+        if baseline is None or verified is not None or len(original_proposed) < 2:
+            return verified
+
+        def potential(i):
+            row = candidate_rows[i]
+            deficit = max(0.0, float(row.get("forecast_load_kwh") or 0)
+                          + float(row.get("forecast_heat_pump_load_kwh") or 0)
+                          - float(row.get("forecast_pv_total_kwh") or 0))
+            evidence = original_proposed[i]
+            return deficit * (evidence["battery_ac_pln_kwh"] - evidence["grid_pln_kwh"])
+
+        ranked = sorted(original_proposed, key=lambda i: (-potential(i), i))
+        midpoint = (len(ranked) + 1) // 2
+        # Try the strongest individual candidates first, then ranked halves.
+        queue = [[i] for i in ranked[:4]] + [ranked[:midpoint], ranked[midpoint:]]
+        for indices in queue:
+            key = frozenset(indices)
+            if not key or key in seen:
+                continue
+            group = {i: original_proposed[i] for i in indices}
+            try:
+                consider(group)
+            except EnergyInfeasible:
+                continue
+            except RuntimeError as exc:
+                if trace:
+                    trace.add("ECONOMIC_GRID_FEED", "SKIPPED", reason=str(exc))
+                break
         return verified
 
     candidates, expanded, economic_slots = original, False, {}
