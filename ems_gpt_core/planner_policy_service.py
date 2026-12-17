@@ -220,6 +220,58 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
         except RuntimeError as exc:
             if trace:
                 trace.add("ECONOMIC_GRID_FEED", "SKIPPED", reason=str(exc))
+        # A price-valid group can still lose against the full-horizon baseline
+        # (e.g. it prevents profitable use of PV). Try bounded subsets only
+        # for optional dispatch, never broaden rescue permissions here.
+        if baseline is not None and verified is None and len(proposed) > 1:
+            ranked = sorted(proposed, key=lambda i: (
+                -(float(proposed[i]["battery_ac_pln_kwh"]) -
+                  float(proposed[i]["grid_pln_kwh"])), i))
+            middle = (len(ranked) + 1) // 2
+            chronological = sorted(proposed)
+            split = (len(chronological) + 1) // 2
+            options = [ranked[:middle], ranked[middle:],
+                       chronological[:split], chronological[split:],
+                       ranked[:1], ranked[1:2]]
+            seen = set()
+            for subset in options:
+                key = frozenset(subset)
+                if not key or key in seen or len(key) == len(proposed):
+                    continue
+                if len(seen) >= 4:
+                    break
+                seen.add(key)
+                protected = [dict(row, economic_grid_feed=i in key)
+                             for i, row in enumerate(candidate_rows)]
+                try:
+                    trial = attempt("ECONOMIC_GRID_FEED_SUBSET", protected)
+                    targets = [max(reserve_pct, float(f["soc_end_pct"]))
+                               for f in trial["flows"]]
+                    replay = attempt("ECONOMIC_GRID_FEED_SUBSET_CONTRACT",
+                                     protected, fixed_targets=targets)
+                    valid = grid_opportunities(protected, replay)
+                    accepted = (
+                        replay["objective_pln"] <= trial["objective_pln"] + 0.001
+                        and key <= valid.keys()
+                        and improves_dispatch(replay, baseline)
+                        and (verified is None or
+                             replay["objective_pln"] < verified[1]["objective_pln"])
+                    )
+                    if accepted:
+                        verified = protected, replay, {i: valid[i] for i in key}
+                    if trace:
+                        trace.add("ECONOMIC_GRID_FEED_SUBSET",
+                                  "OK" if accepted else "REJECTED",
+                                  indices=sorted(key),
+                                  baseline_cost_pln=baseline["objective_pln"],
+                                  candidate_cost_pln=replay["objective_pln"],
+                                  candidate_end_soc_pct=replay["flows"][-1]["soc_end_pct"])
+                except EnergyInfeasible:
+                    continue
+                except RuntimeError as exc:
+                    if trace:
+                        trace.add("ECONOMIC_GRID_FEED_SUBSET", "SKIPPED", reason=str(exc))
+                    break
         return verified
 
     candidates, expanded, economic_slots = original, False, {}
