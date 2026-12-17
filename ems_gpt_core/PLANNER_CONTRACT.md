@@ -15,6 +15,12 @@ wycenę użytej trajektorii. Przy wykonalnym planie bazowym przyjmuje wariant
 z blokadą tylko wtedy, gdy obniża koszt modelu całego horyzontu o ponad
 0,001 PLN i zachowuje co najmniej końcowy SOC planu bazowego. Gdy plan
 bazowy jest niewykonalny, GRID_FEED może przywrócić wykonalność.
+Gdy opcjonalna grupa nie daje zweryfikowanego wyniku, planer może sprawdzić
+maksymalnie cztery różne podzbiory (według przewagi cenowej i czasu).
+Każdy przechodzi ten sam kontrakt, aktualną wycenę i porównanie z bazą.
+Opcjonalne próby korzystają z istniejącego budżetu GRID_FEED; brak
+zaakceptowanego wariantu pozostawia plan bazowy. Nie jest to pełne
+przeszukiwanie wszystkich kombinacji.
 `GRID_FEED` oznacza bezpośrednie zasilanie
 odbiorów, również poza BUY. Ładowanie z sieci nadal wymaga BUY, a eksport
 energii z baterii w kwadransie GRID_FEED jest blokowany. PV w pierwszej
