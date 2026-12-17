@@ -2,7 +2,7 @@
 
 Repozytorium dodatku Home Assistant EMS-GPT Core.
 
-Aktualna wersja: **0.40.92**.
+Aktualna wersja: **0.40.93**.
 
 Dodaj adres repozytorium w sklepie dodatków Home Assistant:
 
