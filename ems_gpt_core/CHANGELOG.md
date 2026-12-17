@@ -1,3 +1,12 @@
+## 0.40.93 — ograniczona analiza podzbiorów GRID_FEED
+
+- Po odrzuceniu grupy GRID_FEED planer może sprawdzić maksymalnie cztery
+  podzbiory, z ponowną optymalizacją i weryfikacją kontraktu wykonawcy.
+- Akceptacja wymaga ponownego potwierdzenia ceny, oszczędności w całym
+  horyzoncie i zachowania co najmniej końcowego SOC planu bazowego.
+- Zachowano budżet opcjonalnych obliczeń oraz plan bazowy w razie braku
+  poprawnego wariantu. Dodano regresję i benchmark 15 kWh / 5 kW.
+
 ## 0.40.92 — koszt zakupów i zasilania z sieci
 
 - Planer może przesunąć ładowanie do tańszego kwadransa NEUTRAL, jeśli
