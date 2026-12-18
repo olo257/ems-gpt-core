@@ -102,6 +102,44 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if actual_hp - planned_hp >= .15 and actual_hp > planned_hp * 1.25:
             reasons.append("HP_LOAD_FORECAST_SHORTFALL")
 
+    # Only complete, contiguous, newly observed slots after publication count.
+    # Net error lets overestimates offset defrost-related underestimates.
+    hp_windows = {}
+    publication = last_published_at.replace(tzinfo=None) if last_published_at else None
+    for minutes, minimum, fraction in ((60, .30, .15), (120, .50, .10)):
+        count = minutes // int(step.total_seconds() / 60)
+        if count < 1 or count * step != timedelta(minutes=minutes):
+            continue
+        planned_values, actual_values = [], []
+        for offset in range(1, count + 1):
+            slot = start - offset * step
+            row = by_time.get(slot)
+            if (publication is None or slot < publication or not row
+                    or row.get("actual_mode") != "OBSERVED"
+                    or row.get("heat_pump_window") not in (1, "1")
+                    or not row.get("plan_published")):
+                break
+            values = [row.get(k) for k in ("forecast_heat_pump_load_kwh",
+                      "actual_heating_consumed_kwh", "actual_cooling_consumed_kwh")]
+            try:
+                # A missing component is not assumed to be zero.
+                planned, heating, cooling = map(float, values)
+            except (TypeError, ValueError, OverflowError):
+                break
+            if not all(math.isfinite(v) and v >= 0 for v in (planned, heating, cooling)):
+                break
+            planned_values.append(planned)
+            actual_values.append(heating + cooling)
+        planned, actual = math.fsum(planned_values), math.fsum(actual_values)
+        gap = actual - planned
+        complete = len(planned_values) == count
+        triggered = complete and gap + 1e-9 >= minimum and gap > planned * fraction + 1e-9
+        hp_windows[str(minutes)] = {"valid_slots": len(planned_values), "required_slots": count,
+                                   "planned_kwh": planned, "actual_kwh": actual,
+                                   "shortfall_kwh": gap, "triggered": triggered}
+        if triggered:
+            reasons.append(f"HP_LOAD_FORECAST_SHORTFALL_{minutes}M")
+
     # Absolute slot differences retain changes in timing that totals would hide.
     changes = {}
     for key in ("load", "pv"):
@@ -120,7 +158,7 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
             "forecast_changes_kwh": changes, "buy_completion": buy_check,
-            "completed_hp_slot": conditioning}
+            "completed_hp_slot": conditioning, "hp_shortfall_windows": hp_windows}
 
 
 def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
@@ -137,7 +175,7 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
           heat_pump_window,forecast_heat_pump_load_kwh,actual_mode,
           actual_heating_consumed_kwh,actual_cooling_consumed_kwh
           FROM ems_gpt_slots WHERE slot_start BETWEEN %s AND %s ORDER BY slot_start""",
-          (start-step, start+step))
+          (start-max(step, timedelta(hours=2)), start+step))
         rows = list(cur.fetchall())
         cur.execute("""SELECT captured_at,soc_pct,battery_charge_power_w,battery_discharge_power_w
           FROM ems_gpt_telemetry_snapshots WHERE captured_at<=%s AND captured_at>=%s
