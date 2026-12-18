@@ -40,6 +40,52 @@ class ReplanPolicyTests(unittest.TestCase):
         previous["actual_mode"] = "MISSING_OUTAGE"
         self.assertEqual(self.check([previous, self.row(), self.row(15)])["reasons"], [])
 
+    def hp_history(self, errors, forecast=.25):
+        return [self.row(-15*(len(errors)-i), actual_mode="OBSERVED",
+                         heat_pump_window=1, forecast_heat_pump_load_kwh=forecast,
+                         actual_heating_consumed_kwh=forecast+error,
+                         actual_cooling_consumed_kwh=0.)
+                for i, error in enumerate(errors)]
+
+    def test_cumulative_hp_shortfalls(self):
+        for errors, wanted in (
+                ([.10]*4, {60}), ([.10]*8, {60,120}),
+                ([.07]*8, {120}), ([.05]*8, set()),
+                ([.12,-.12]*4, set())):
+            with self.subTest(errors=errors):
+                report = self.check(self.hp_history(errors)+[self.row(),self.row(15)])
+                self.assertNotIn("HP_LOAD_FORECAST_SHORTFALL", report["reasons"])
+                self.assertEqual({m for m in (60,120) if
+                    f"HP_LOAD_FORECAST_SHORTFALL_{m}M" in report["reasons"]}, wanted)
+
+    def test_cumulative_hp_requires_complete_contiguous_valid_observations(self):
+        for key, value in (("actual_mode","MISSING_OUTAGE"),
+                           ("actual_heating_consumed_kwh",None),
+                           ("actual_cooling_consumed_kwh",float("nan")),
+                           ("forecast_heat_pump_load_kwh",-1),
+                           ("heat_pump_window",0), ("plan_published",0)):
+            rows = self.hp_history([.1]*8)
+            rows[-2][key] = value
+            report = self.check(rows+[self.row(),self.row(15)])
+            self.assertFalse(any(x.endswith(("60M","120M")) for x in report["reasons"]))
+        rows = self.hp_history([.1]*8)
+        del rows[-2]
+        self.assertFalse(any(x.endswith(("60M","120M")) for x in
+            self.check(rows+[self.row(),self.row(15)])["reasons"]))
+
+    def test_cumulative_hp_does_not_reuse_prepublication_history(self):
+        rows = self.hp_history([.1]*8)+[self.row(),self.row(15)]
+        report = replan_reasons(self.start+timedelta(minutes=2), self.start,
+                                self.start-timedelta(minutes=46), rows, None, [], [], {})
+        self.assertFalse(any(x.endswith(("60M","120M")) for x in report["reasons"]))
+
+    def test_cumulative_hp_preserves_soc_and_market_events(self):
+        rows = self.hp_history([.1]*4)+[self.row(),self.row(15,"BUY")]
+        sample = dict(captured_at=self.start,soc_pct=14.)
+        report = self.check(rows,sample)
+        self.assertTrue({"HP_LOAD_FORECAST_SHORTFALL_60M","SOC_DEVIATION",
+                         "SOC_RESERVE_AT_RISK","BEFORE_BUY"}.issubset(report["reasons"]))
+
     def test_buy_and_sell_start_are_prepared_in_preceding_slot(self):
         for kind in ('BUY', 'SELL'):
             result = self.check([self.row(), self.row(15, kind)])
