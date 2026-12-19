@@ -29,12 +29,15 @@ class PlannerTrace:
         inputs.pop("abort_check", None)  # scheduling callback, not a physical model input
         self.add(stage, 'RUNNING', optimizer_inputs=inputs)
         entry = self.entries[-1]
+        optimizer_started = time.monotonic()
         try:
             result = func(*args, **kwargs)
         except Exception as exc:
             entry.update(status='REJECTED', error=str(exc),
                          deficit=getattr(exc,'planner_evidence',None))
             raise
+        finally:
+            entry['optimizer_duration_ms'] = round((time.monotonic()-optimizer_started)*1000, 3)
         flows = result.get('flows', [])
         summary = {'objective_pln':result.get('objective_pln'), 'slots':len(flows),
             'buy_kwh':sum(float(f.get('grid_charge_kwh') or 0) for f in flows),

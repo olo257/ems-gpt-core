@@ -1,0 +1,32 @@
+name: Planner performance equivalence
+on:
+  pull_request:
+    paths:
+      - 'ems_gpt_core/planner_dispatch_service.py'
+      - 'benchmarks/planner_performance.py'
+      - '.github/workflows/planner-performance.yml'
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 18, 36, 54, 72, 90]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Compare full policy and exact flows
+        env:
+          BASELINE: ${{ github.event.pull_request.base.sha }}
+          OFFSET: ${{ matrix.offset }}
+        run: python benchmarks/planner_performance.py --baseline-ref "$BASELINE" --offset "$OFFSET" --limit 18 --workers 2 --output "performance-$OFFSET.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: planner-performance-${{ matrix.offset }}
+          path: performance-${{ matrix.offset }}.json
