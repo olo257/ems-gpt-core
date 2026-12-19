@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time as monotonic_clock
 import uuid
@@ -12,6 +13,7 @@ from typing import Callable
 from battery_supply_policy import GRID_FEED, battery_slot_valuations, observed_inventory
 from planner_diagnostics_service import PlannerTrace, persist_trace
 from planner_policy_service import solve_buy_policy
+from planner_backend_service import select_optimizer
 from ingestion_service import original_rce_windows
 
 from config_service import deye_program_soc_baselines
@@ -93,7 +95,14 @@ def build_planner(a: PlannerAdapters):
     active_tou_program = a.active_tou_program
     tou_program_snapshot = a.tou_program_snapshot
     record_event = a.record_event
-    solve_energy_horizon = optimize_energy_horizon
+    backend = select_optimizer(OPTIONS.get("planner_optimizer_backend", "auto"),
+                               python_solver=optimize_energy_horizon)
+    solve_energy_horizon = backend.solver
+    logger = logging.getLogger(__name__)
+    if backend.name == "python" and backend.reason != "FORCED_PYTHON":
+        logger.warning("Planner optimizer: %s (%s)", backend.name, backend.reason)
+    else:
+        logger.info("Planner optimizer: %s (%s)", backend.name, backend.reason)
 
     def _run_planner(run_type: str, attempt: dict) -> dict:
         """Run the V3 staged planner transactionally in the app-owned database."""
@@ -695,6 +704,7 @@ def build_planner(a: PlannerAdapters):
             "started_at": local_now().replace(tzinfo=None).isoformat(),
             "failed_stage": "STARTUP",
             "candidate_rows": [],
+            "optimizer_backend": {"name": backend.name, "reason": backend.reason},
         }
         trace = PlannerTrace(attempt['attempt_id'])
         attempt['trace'] = trace

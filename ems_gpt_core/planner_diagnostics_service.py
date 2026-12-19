@@ -90,6 +90,7 @@ class PlannerTrace:
             traceback=attempt.get('traceback') if error else None,
             complete=status == 'PUBLISHED' and not missing,
             missing_stages=missing, hp=attempt.get('hp_schedule'),
+            optimizer_backend=attempt.get('optimizer_backend'),
             result=result, stages=self.entries)
 
 

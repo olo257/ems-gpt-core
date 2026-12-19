@@ -20,6 +20,7 @@ LEGACY_REMOVED_OPTIONS = {"agent_api_token"}
 ADDON_ONLY_SETTINGS = {
     *DEYE_PROGRAM_SOC_DEFAULTS,
     "garden_temperature_entity",
+    "planner_optimizer_backend",
 }
 
 
@@ -156,6 +157,7 @@ for _key, _entity_id in EXECUTOR_SCRIPT_DEFAULTS.items():
 DEFAULT_OPTIONS = {
     "timezone": "Europe/Warsaw",
     "slot_minutes": 15,
+    "planner_optimizer_backend": "auto",
     "command_ttl_seconds": 960,
     "purchase_margin_pln_kwh": 0.59,
     "battery_charge_efficiency": 0.90,
