@@ -4,6 +4,7 @@ on:
     branches:
       - experiment/cython-arm64-20261219
       - release/0.41.0
+      - release/0.41.1-monitoring
 permissions:
   contents: read
 jobs:

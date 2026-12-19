@@ -792,4 +792,5 @@ def build_planner(a: PlannerAdapters):
     return SimpleNamespace(
         optimize_hp_heating_slots=optimize_hp_heating_slots,
         run_planner=run_planner,
+        optimizer_backend={"name": backend.name, "reason": backend.reason},
     )

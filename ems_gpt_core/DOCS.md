@@ -1,6 +1,6 @@
 # EMS-GPT Core — dokumentacja produkcyjna
 
-Status: obowiązująca. Wersja wydania: **0.41.0**.
+Status: obowiązująca. Wersja wydania: **0.41.1**.
 
 Szczegółowe reguły planowania, bilansu i SOC definiuje
 [`PLANNER_CONTRACT.md`](PLANNER_CONTRACT.md). Historia zmian znajduje się w
@@ -23,6 +23,20 @@ Zmiana zachowania wymaga jednoczesnej aktualizacji kodu, testów i właściwego
 dokumentu źródłowego.
 
 ## 2. Architektura
+
+### Monitor zasobów (od 0.41.1)
+
+Tylko do odczytu: `GET /api/performance?hours=1` (dozwolone 1, 6, 24, 48).
+Zwraca `backend`, `latest` (timestamp w sekundach Unix, cpu_pct, rss_mib,
+system_cpu_pct, system_ram_pct), `last_plan` (czas wall-clock, status,
+finished_at), `points` (maksima próbek przedziału), zakres i częstotliwość.
+Próbki w tle co 5 s, niezależne od dostępu do interfejsu i MariaDB.
+CPU EMS liczony jako czas CPU procesu / czas monotoniczny; 100% oznacza
+jeden rdzeń. RAM EMS to bieżące RSS procesu w MiB. CPU i RAM systemu
+są wartościami widocznymi w /proc kontenera, nie limitami cgroup.
+Brak pomiaru to null. Historia ma maks. 48 h, maks. 240 punktów wykresu
+i jest ulotna (reset przy restarcie). Interfejs oznacza nieświeże dane.
+Zmiana nie wpływa na decyzje planera/PPD ani sterowania.
 
 ### Silnik planera (od 0.41.0)
 

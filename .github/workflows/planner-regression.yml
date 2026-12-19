@@ -48,7 +48,9 @@ jobs:
       - name: Observer 24-hour audit tests
         run: python -m unittest discover -s ems_gpt_core/tests -p 'test_observer_operational_audit.py' -v
       - name: Consumption forecast ordering and chart
-        run: node tests/test_consumption_forecast_ui.cjs
+        run: |
+          node tests/test_consumption_forecast_ui.cjs
+          node tests/test_performance_ui.cjs
 
       - name: Component consumption forecast and analytics
         run: |

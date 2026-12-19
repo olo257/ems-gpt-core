@@ -173,6 +173,27 @@ class SchedulerAdapters:
     publish_current_prices: Callable
 
 
+def update_latched_module_health(state):
+    """Preserve the latest published module status; only latched faults override it."""
+    modules = state["modules"]
+    if state.get("planner_failure_latched"):
+        modules["planner"] = "DEGRADED"
+    failure = state.get("ppd_failure_latched")
+    if failure:
+        modules["ppd"] = "WAITING" if failure == "WAITING_FOR_VALID_PLAN" else "DEGRADED"
+
+
+def ppd_status_after_rce(completed):
+    status = (completed.get("ppd") or {}).get("status")
+    if status == "COMPLETED":
+        return "RUNNING", "Decyzje PPD opublikowane"
+    if status in ("WAITING", "WAITING_FOR_PLAN"):
+        return "WAITING", "Oczekiwanie na plan"
+    if status == "ERROR":
+        return "DEGRADED", "Błąd PPD"
+    return None, None
+
+
 def run_scheduler(a: SchedulerAdapters) -> None:
     """Run scheduling only; all domain operations arrive through explicit adapters."""
     previous = None
@@ -195,8 +216,6 @@ def run_scheduler(a: SchedulerAdapters) -> None:
         start = a.slot_start(clock)
         key = start.isoformat()
         error = None
-        planner_health = a.state.get("modules", {}).get("planner", "STARTING")
-        ppd_health = a.state.get("modules", {}).get("ppd", "STARTING")
         try:
             telemetry_ok = a.capture_telemetry()
             health = update_telemetry_health(
@@ -296,6 +315,10 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                         last_run = a.local_now().replace(tzinfo=None)
                         telemetry_recovery_pending = False
                     planner_health = "RUNNING" if planner_status == "ACCEPTED" else "DEGRADED"
+                    module_activity("planner", "Plan opublikowany" if planner_health == "RUNNING" else "Oczekiwanie na poprawny plan", planner_health)
+                    rce_ppd_status, rce_ppd_activity = ppd_status_after_rce(completed)
+                    if rce_ppd_status is not None:
+                        module_activity("ppd", rce_ppd_activity, rce_ppd_status)
                     with a.lock:
                         a.state["rce"] = {
                             "status": result.get("status"), "target_day": str(target),
@@ -358,13 +381,11 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                             if not isinstance(ppd, dict) or ppd.get("status") != "COMPLETED":
                                 status = ppd.get("status") if isinstance(ppd, dict) else type(ppd).__name__
                                 raise RuntimeError(f"PPD_NOT_COMPLETED:{status}")
-                            ppd_health = "RUNNING"
                             module_activity("ppd", "Decyzje PPD opublikowane", "RUNNING")
                             with a.lock:
                                 a.state["ppd_failure_latched"] = None
                         except Exception as ppd_exc:
                             ppd = {"status": "ERROR", "error": str(ppd_exc)}
-                            ppd_health = "DEGRADED"
                             module_activity("ppd", f"Błąd PPD: {ppd_exc}", "DEGRADED")
                             with a.lock:
                                 a.state["ppd_failure_latched"] = str(ppd_exc)
@@ -375,7 +396,6 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                             a.log.exception("PPD run failed after published plan: slot=%s", key)
                     else:
                         ppd = {"status": "WAITING_FOR_PLAN"}
-                        ppd_health = "WAITING"
                         module_activity("ppd", "Oczekiwanie na plan", "WAITING")
                         with a.lock:
                             a.state["ppd_failure_latched"] = "WAITING_FOR_VALID_PLAN"
@@ -390,7 +410,6 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                     })
                 except Exception as exc:
                     planner_health = "DEGRADED"
-                    ppd_health = "WAITING"
                     module_activity("planner", f"Błąd przeliczenia: {exc}", "DEGRADED")
                     module_activity("ppd", "Zachowano ostatnie poprawne decyzje", "DEGRADED")
                     with a.lock:
@@ -431,15 +450,13 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                 if last_diag is None or a.local_now().replace(tzinfo=None) - last_diag >= timedelta(minutes=10):
                     a.run_serialized("diagnostics", a.generate_diagnostic_report, "scheduled")
             with a.lock:
-                if a.state.get("planner_failure_latched"):
-                    planner_health = "DEGRADED"
+                update_latched_module_health(a.state)
                 a.state["database"] = "CONNECTED"
                 a.state["status"] = "RUNNING" if health["readiness"] == "READY" else "DEGRADED"
                 a.state["appliances"] = appliance_result
                 a.state["backup"] = backup_result
                 a.state["modules"].update(
-                    core="RUNNING", planner=planner_health,
-                    ppd=ppd_health,
+                    core="RUNNING",
                     analytics="RUNNING",
                     diagnostics="RUNNING",
                     appliances="RUNNING" if appliance_result.get("status") == "OK" else appliance_result.get("status"),
