@@ -1,7 +1,12 @@
+import json
 import logging
 import threading
 import unittest
 from dataclasses import fields
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from api_service import ApiAdapters, build_handler
 from performance_monitor import PerformanceMonitor
 from scheduler_service import update_latched_module_health, ppd_status_after_rce
@@ -69,6 +74,44 @@ class MonitorTests(unittest.TestCase):
         h = Capture("/api/performance?hours=99")
         h.do_GET()
         self.assertEqual(h.status, 400)
+
+
+    def test_http_ingress_serves_webui_and_performance_without_db(self):
+        self.monitor.sample()
+        self.monitor.record_plan(0.543, "PUBLISHED")
+        html = (Path(__file__).resolve().parents[1] / "webui.html").read_text(encoding="utf-8")
+        values = {f.name: lambda *a, **k: self.fail("unexpected dependency")
+                  for f in fields(ApiAdapters)}
+        values.update(app_name="test", app_version="0.41.1", state={},
+            lock=threading.Lock(), log=logging.getLogger("test"), html=html,
+            performance_snapshot=self.monitor.snapshot)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(ApiAdapters(**values)))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        root = f"http://127.0.0.1:{server.server_port}/ingress/"
+        try:
+            with urlopen(root, timeout=3) as response:
+                self.assertIn("id='performancePanel'", response.read().decode())
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+            for hours in (1, 6, 24, 48):
+                with self.subTest(hours=hours), urlopen(
+                        root + f"api/performance?hours={hours}", timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    result = json.load(response)
+                    self.assertEqual(result["backend"]["name"], "cython")
+                    self.assertEqual(result["range_hours"], hours)
+                    self.assertEqual(result["last_plan"]["duration_s"], 0.543)
+                    self.assertIsNone(result["latest"]["cpu_pct"])
+                    self.assertEqual(result["latest"]["rss_mib"], 42)
+            with self.assertRaises(HTTPError) as error:
+                urlopen(root + "api/performance?hours=99", timeout=3)
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
 
 
 class PpdStatusTests(unittest.TestCase):
