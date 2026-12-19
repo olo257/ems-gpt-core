@@ -1,3 +1,12 @@
+## 0.41.2 — naprawa uruchamiania monitoringu WebUI
+
+- Usunięto błąd automatycznego wstawiania średnika w JavaScript; monitor
+  uruchamia się w niezależnym skrypcie i odpytuje API przez Ingress.
+- Oznaczanie błędów HTTP i danych historycznych; czas planera z dokładnością
+  do milisekundy. Zachowano historię CPU/RAM oraz wskazanie aktywnego silnika.
+- Test regresji inicjalizacji i test HTTP dla czterech zakresów historii.
+- Bez zmian algorytmu planera, PPD, executora, schematu bazy i konfiguracji HA.
+
 ## 0.41.1 — monitoring wydajności i status PPD
 
 - WebUI pokazuje rzeczywiście wybrany silnik planera i przyczynę wyboru.

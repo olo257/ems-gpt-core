@@ -1,6 +1,6 @@
 # EMS-GPT Core — dokumentacja produkcyjna
 
-Status: obowiązująca. Wersja wydania: **0.41.1**.
+Status: obowiązująca. Wersja wydania: **0.41.2**.
 
 Szczegółowe reguły planowania, bilansu i SOC definiuje
 [`PLANNER_CONTRACT.md`](PLANNER_CONTRACT.md). Historia zmian znajduje się w
@@ -36,6 +36,9 @@ jeden rdzeń. RAM EMS to bieżące RSS procesu w MiB. CPU i RAM systemu
 są wartościami widocznymi w /proc kontenera, nie limitami cgroup.
 Brak pomiaru to null. Historia ma maks. 48 h, maks. 240 punktów wykresu
 i jest ulotna (reset przy restarcie). Interfejs oznacza nieświeże dane.
+Panel ma oddzielny skrypt startowy, niezależny od inicjalizacji pozostałych
+widoków WebUI; odpytywanie względnego URL działa także przez Ingress.
+Przy błędzie odczytu panel jawnie oznacza zachowane dane jako historyczne.
 Zmiana nie wpływa na decyzje planera/PPD ani sterowania.
 
 ### Silnik planera (od 0.41.0)
