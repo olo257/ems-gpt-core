@@ -37,6 +37,8 @@ jobs:
         run: python -m unittest discover -s ems_gpt_core/tests -p 'test_replan_soc_alignment.py' -v
       - name: Event driven replan and scheduler tests
         run: python -m unittest discover -s ems_gpt_core/tests -p 'test_replan_policy.py' -v
+      - name: BUY execution delayed telemetry and winter cost/SOC replay
+        run: python -m unittest discover -s ems_gpt_core/tests -p 'test_buy_execution_benchmark.py' -v
       - name: Scheduler runtime regression
         run: python -m unittest discover -s ems_gpt_core/tests -p 'test_scheduler_service.py' -v
       - name: Night BUY capacity and morning energy coverage
