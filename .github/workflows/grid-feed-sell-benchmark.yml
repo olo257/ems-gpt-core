@@ -1,32 +1,29 @@
 name: GRID_FEED SELL benchmark
 on:
   push:
-    branches: [test/grid-feed-sell-benchmark]
+    branches: [test/grid-feed-sell-resume]
 permissions:
   contents: read
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.16'
       - name: Checkout exact releases
         run: |
           git fetch origin 136e6664783210328930ef4378c27bafc97415d6 a72ba7d730981a773a36de9d78f3ba8bb8d6f86b
           git worktree add --detach /tmp/v92 136e6664783210328930ef4378c27bafc97415d6
           git worktree add --detach /tmp/v93 a72ba7d730981a773a36de9d78f3ba8bb8d6f86b
-      - name: Benchmark both releases
+      - name: Resume missing v93 scenarios
         run: |
           mkdir -p results
-          status=0
-          python ems_gpt_core/tests/benchmark_grid_feed_sell.py /tmp/v92 results/v92.json || status=1
-          python ems_gpt_core/tests/benchmark_grid_feed_sell.py /tmp/v93 results/v93.json || status=1
-          exit "$status"
+          python ems_gpt_core/tests/benchmark_grid_feed_sell.py /tmp/v93 results/v93.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: grid-feed-sell-results
+          name: grid-feed-sell-resumed-results
           path: results/
