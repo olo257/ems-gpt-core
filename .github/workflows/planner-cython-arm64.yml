@@ -1,8 +1,9 @@
-name: Planner Cython native ARM64 experiment
+name: Planner Cython native ARM64 validation
 on:
   push:
     branches:
       - experiment/cython-arm64-20261219
+      - release/0.41.0
 permissions:
   contents: read
 jobs:

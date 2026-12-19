@@ -1,11 +1,10 @@
 # EMS-GPT Core — eksperymentalny optymalizator Cython
 
-**Nie jest to wydanie produkcyjne.** Gałąź testowa bazuje na przetestowanym Pythonie
+**Archiwum eksperymentu poprzedzającego wydanie 0.41.0.** Gałąź testowa bazuje na przetestowanym Pythonie
 z PR #268, commit GitHub `d6916662c80bcfce47b619efdbc56df22b4d51c2` (solver blob
 `eeb266989918965cce2f37313216f7a82d557b37`). Kandydat zawiera wieloetapowy
 Dockerfile i automatyczny wybór zgodnego modułu Cython z awaryjnym Pythonem.
-Nie zmienia schematu MariaDB ani wersji dodatku. Instalacja produkcyjna i
-gałąź main nie są modyfikowane. Szczegóły: ARM64.md.
+W eksperymencie nie zmieniono schematu MariaDB ani wersji dodatku. Szczegóły: ARM64.md.
 
 Generator `ems_gpt_core/build/planner_cython.py` (wywoływany przez `build.py`) wyprowadza kod .pyx bezpośrednio z funkcji
 `optimize_energy_horizon` oraz kontroli fizycznie nieuniknionego importu.
@@ -49,6 +48,5 @@ BUY/SELL/GRID_FEED. Nie należy kopiować binarnego modułu x86_64 do Raspberry 
   Test lokalny x86_64, CPython 3.12.16; Raspberry Pi 5/ARM64 i produkcyjny
   Alpine/CPython 3.13 wymagają osobnej kompilacji, regresji i pomiarów.
 
-Kandydat ARM64 zawiera warunkowy import, fallback i wieloetapowe budowanie
-obrazu. Dopiero po pomiarze ARM64 i akceptacji można rozważyć wydanie produkcyjne
-oraz pomiar na Raspberry Pi 5. Bez scalania i publikacji.
+Wersja 0.41.0 wykorzystuje zweryfikowany kandydat ARM64. Wyniki i ograniczenia
+pomiaru są opisane w ARM64.md.

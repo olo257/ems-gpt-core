@@ -1,6 +1,6 @@
 # EMS-GPT Core — dokumentacja produkcyjna
 
-Status: obowiązująca. Wersja wydania: **0.40.93**.
+Status: obowiązująca. Wersja wydania: **0.41.0**.
 
 Szczegółowe reguły planowania, bilansu i SOC definiuje
 [`PLANNER_CONTRACT.md`](PLANNER_CONTRACT.md). Historia zmian znajduje się w
@@ -23,6 +23,21 @@ Zmiana zachowania wymaga jednoczesnej aktualizacji kodu, testów i właściwego
 dokumentu źródłowego.
 
 ## 2. Architektura
+
+### Silnik planera (od 0.41.0)
+
+Opcja dodatku `planner_optimizer_backend` domyślnie ma wartość `auto`.
+Natywny Cython jest wybierany po sprawdzeniu zgodności ABI, źródeł, sygnatury
+i wyniku małego testu startowego. Przy braku/niezgodności modułu używany
+jest referencyjny Python. Wymuszenie `python` w konfiguracji dodatku i restart
+pomija import biblioteki natywnej; ustawienia runtime nie nadpisują tej opcji.
+Log i diagnostyka próby planera pokazują nazwę silnika i powód wyboru.
+Fallback dotyczy wyboru przy starcie, nie ponawia faktycznych obliczeń po błędzie
+lub przekroczeniu limitu czasu i nie przechwytuje krytycznych sygnałów natywnych.
+Obraz ARM64 buduje rozszerzenie w osobnym etapie; runtime nie zawiera kompilatora.
+Nie zmienia to kontraktu planera ani schematu danych.
+Szczegóły testów: [ARM64](../experimental/cython/ARM64.md).
+
 
 - `app.py` — kompozycja usług i cykl życia procesu;
 - `scheduler_service.py` — zegar, kolejność przebiegów i publikacja bieżących

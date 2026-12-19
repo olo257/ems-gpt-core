@@ -1,3 +1,21 @@
+## 0.41.0 — nowy silnik obliczeniowy planera (Cython ARM64)
+
+- Zoptymalizowano referencyjny solver Python: dokładne ograniczanie siatki SOC,
+  kompaktowy zapis poprzedników i grupowe operacje SQL planera (PR #268).
+- Silnik Cython kompilowany natywnie w obrazie Alpine/CPython 3.13 dla ARM64,
+  bez fast-math i FMA; bez zmiany ekonomiki, rozdzielczości SOC i reguł wykonania.
+- Domyślne `planner_optimizer_backend: auto` włącza Cython po weryfikacji
+  importu, ABI, fingerprintu źródeł, sygnatury i testu zgodności. W razie
+  niezgodności używa Pythona; ustawienie `python` wymusza go po restarcie.
+- Ślad diagnostyczny zapisuje wybrany silnik i przyczynę wyboru. Nie zmieniono
+  schematu MariaDB ani obsługi błędów i limitu czasu faktycznych obliczeń.
+- Benchmark natywny ARM64 (108 scenariuszy, magazyn 15 kWh / 5 kW):
+  366,09 s → 39,00 s CPU (9,39×), identyczne plany i ekonomika. Regresja:
+  540 testów z Cythonem i 539 z Pythonem (1 pominięty), 400 zgodnych
+  porównań brzegowych. W wymagającym przypadku RAM 52,1 → 78,6 MiB.
+  [Wyniki CI](https://github.com/olo257/ems-gpt-core/actions/runs/50501525404).
+  Nie jest to pomiar na Raspberry Pi 5 ani pełnego przebiegu z MariaDB.
+
 ## 0.40.93 — ograniczona analiza podzbiorów GRID_FEED
 
 - Po odrzuceniu grupy GRID_FEED planer może sprawdzić maksymalnie cztery
