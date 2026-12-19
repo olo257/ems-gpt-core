@@ -1,0 +1,66 @@
+name: Planner Cython native ARM64 validation
+on:
+  push:
+    branches:
+      - experiment/cython-arm64-20261219
+      - release/0.41.0
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 18, 36, 54, 72, 90]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native ARM64 host
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          mkdir -p results
+      - name: Build ARM64 add-on image (local runner only)
+        run: docker build --platform linux/arm64 -t ems-gpt-cython-ci ./ems_gpt_core
+      - name: Verify production image, native import and rollback
+        run: |
+          docker run --rm --entrypoint python ems-gpt-cython-ci -c '
+          import platform,sys
+          from planner_backend_service import select_optimizer
+          print(platform.machine(), sys.version)
+          assert platform.machine() == "aarch64"
+          assert sys.version_info[:2] == (3,13)
+          assert select_optimizer("auto").name == "cython", select_optimizer("auto")
+          assert select_optimizer("python").name == "python"
+          print(select_optimizer("auto"), select_optimizer("python"))'
+      - name: Full regression and edge cases in final ARM64 image
+        if: matrix.offset == 0
+        run: |
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-cython-ci /repo/experimental/cython/regression.py 2>&1 | tee results/regression.log
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-cython-ci /repo/experimental/cython/equivalence.py 2>&1 | tee results/equivalence.log
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-cython-ci /repo/experimental/cython/memory_probe.py python | tee results/memory-python.log
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-cython-ci /repo/experimental/cython/memory_probe.py cython | tee results/memory-cython.log
+        shell: bash
+      - name: Verify Python-only ARM64 image fallback
+        if: matrix.offset == 0
+        run: |
+          docker build --platform linux/arm64 --build-arg BUILD_CYTHON=0 -t ems-gpt-python-ci ./ems_gpt_core
+          docker run --rm --entrypoint python ems-gpt-python-ci -c '
+          from planner_backend_service import select_optimizer
+          x=select_optimizer("auto")
+          assert x.name=="python" and x.reason.startswith("NATIVE_UNAVAILABLE:"), x
+          print(x)'
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-python-ci -m unittest discover -s /repo/ems_gpt_core/tests -q
+      - name: Compare exact 18-case partition in ARM64 image
+        env:
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint python ems-gpt-cython-ci /repo/experimental/cython/benchmark.py --workers 1 --offset "$OFFSET" --limit 18 --output "/results/arm64-$OFFSET.json"
+      - name: Store benchmark artifacts (no release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cython-arm64-${{ matrix.offset }}
+          path: results/
+          if-no-files-found: warn

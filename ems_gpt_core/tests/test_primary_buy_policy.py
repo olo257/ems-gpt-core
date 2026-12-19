@@ -154,6 +154,11 @@ class PrimaryBuyPolicyTests(unittest.TestCase):
                 'previous_loads':{},'component_heat':{}}):
             result=service.run_planner('test')
         self.assertEqual(result['rows'],2)
+        stage_inserts=[sql for sql in executed if 'INSERT INTO ems_gpt_plan_stage_rows' in sql]
+        self.assertEqual(len(stage_inserts),1)
+        self.assertIn('),(',stage_inserts[0])
+        self.assertEqual(sum('soc_start_plan_pct=%s' in sql and 'heat_pump_window=%s' in sql
+                             for sql in executed),2)
         self.assertTrue(any('p.buy_window=s.buy_window' in sql for sql in executed))
 
     def test_replan_does_not_inherit_previous_neutral_promotions(self):

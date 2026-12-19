@@ -1,2 +1,6 @@
 __pycache__/
 *.py[cod]
+
+# Local native build products
+ems_gpt_core/build/.build/
+ems_gpt_core/planner_dispatch_cython*.so

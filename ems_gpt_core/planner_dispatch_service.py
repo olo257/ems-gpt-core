@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from itertools import chain
 from datetime import datetime, time, timedelta
 
 from planner_economics_service import battery_sale_economics
@@ -556,7 +557,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
     # Direct load supply is separate from battery purchases. The only permitted
     # routes are physical residual load, load while charging in BUY, and the
     # verified economic anti-discharge decision.
-    predecessors: list[dict[int, tuple[int, dict]]] = []
+    predecessors: list[dict[int, tuple]] = []
     effective_target_pcts: list[float] = []
     buy_target_shortfalls = []
     for index, row in enumerate(rows):
@@ -594,16 +595,48 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
         battery_sale_allowed = (battery_sales_enabled and sell_price > 0.0
                                 and strict_database_bool(
                                     row.get("sale_window", False), "sale_window"))
-        available_charge_internal = min(
-            max_internal_charge,
-            surplus * eta_c + (max_internal_charge if grid_charge_allowed else 0.0),
-        )
+        # These quantities depend on the slot, not the incoming SOC.
+        pv_only_up = int(math.floor(
+            min(max_internal_charge, surplus * eta_c) / unit_kwh + 1e-9))
+        # Deliberately round the preliminary bounds outward. The original
+        # physical comparisons below still decide feasibility at boundaries.
+        pv_upper = math.ceil((surplus + 1e-9) * eta_c / unit_kwh)
+        discharge_upper = math.ceil((deficit + 1e-9) / (unit_kwh * eta_d))
+        physical_residual = max(0.0, deficit-max_down*unit_kwh*eta_d)
+        minimum_buy = max(1e-9, float(minimum_grid_charge_kwh))
+        full_volume_required = (not economic_target_selection or full_volume_soc_caps is not None)
+        full_up = int(math.floor(min(max_internal_charge,
+            (surplus + max(0.0, max_grid_slot_kwh-deficit))*eta_c) / unit_kwh + 1e-9))
+        volume_cap_unit = (grid_cap_unit if full_volume_soc_caps is None else
+            int(math.ceil(float(full_volume_soc_caps[index])/step-1e-9)))
         next_costs, next_predecessors = {}, {}
         for current_unit, accumulated in costs.items():
             current_energy = current_unit * unit_kwh
             lower_state = current_unit if current_unit < first_unit else first_unit
-            for next_unit in range(max(lower_state, current_unit-max_down),
-                                   min(last_unit, current_unit+max_up)+1):
+            lower = max(lower_state, current_unit-max_down)
+            upper = min(last_unit, current_unit+max_up)
+            if required_soc_pcts is not None:
+                lower = max(lower, required_unit)
+            if economic_grid_feed:
+                lower = max(lower, current_unit)
+            if not battery_sale_allowed:
+                lower = max(lower, current_unit-discharge_upper)
+            pv_bound = current_unit + pv_upper
+            if not grid_charge_allowed:
+                upper = min(upper, pv_bound)
+            full_next = min(last_unit, current_unit+full_up,
+                            max(current_unit, volume_cap_unit))
+            pv_reachable_target = min(last_unit, current_unit + pv_only_up)
+            if grid_charge_allowed and full_volume_required:
+                # Any grid charge beyond the PV-only range must be the single
+                # full-volume transition. Keep ascending order for DP ties.
+                ordinary_upper = min(upper, pv_bound)
+                next_units = range(lower, ordinary_upper+1)
+                if ordinary_upper < full_next <= upper and full_next >= lower:
+                    next_units = chain(next_units, (full_next,))
+            else:
+                next_units = range(lower, upper+1)
+            for next_unit in next_units:
                 delta = (next_unit-current_unit) * unit_kwh
                 if economic_grid_feed and delta < 0:
                     continue
@@ -627,19 +660,8 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                     # A selected grid purchase must fill this slot's available
                     # charge volume. Retain OFF/discharge alternatives for future
                     # feasibility, rather than reserving headroom with token BUYs.
-                    if grid_charge > 1e-9 and (not economic_target_selection or full_volume_soc_caps is not None):
-                        site_charge_input = surplus + max(0.0, max_grid_slot_kwh-deficit)
-                        full_internal = min(max_internal_charge, site_charge_input*eta_c)
-                        full_up = int(math.floor(full_internal/unit_kwh + 1e-9))
-                        # The immutable volume contract comes from remaining
-                        # demand, not the selected flow's own end SOC. Otherwise
-                        # a 0.2-point target increase could authorize grid load.
-                        volume_cap_unit = (grid_cap_unit if full_volume_soc_caps is None else
-                            int(math.ceil(float(full_volume_soc_caps[index])/step-1e-9)))
-                        full_next = min(last_unit, current_unit+full_up,
-                                        max(current_unit, volume_cap_unit))
-                        if next_unit != full_next:
-                            continue
+                    if grid_charge > 1e-9 and full_volume_required and next_unit != full_next:
+                        continue
                     grid_load = deficit
                     pv_export = max(0.0, surplus-pv_to_bat) if sell_price > 0 else 0.0
                     pv_curtail = max(0.0, surplus-pv_to_bat-pv_export)
@@ -667,7 +689,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                     unit_kwh, eta_d)
                 grid_load_during_buy_charge = (
                     grid_charge_allowed
-                    and grid_charge > max(1e-9, float(minimum_grid_charge_kwh))
+                    and grid_charge > minimum_buy
                 )
                 if (grid_load > unit_kwh * eta_d + 1e-9
                         and not unavoidable_grid_load
@@ -677,7 +699,6 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                     # Only an actual discharge-power bottleneck is physically
                     # unavoidable. Reaching reserve after an avoidable cheap
                     # charge omission must make this route infeasible.
-                    physical_residual = max(0.0, deficit-max_down*unit_kwh*eta_d)
                     if grid_load > physical_residual + unit_kwh*eta_d + 1e-9:
                         continue
                 voluntary_grid_load = (
@@ -712,9 +733,6 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                 # Usable PV fills all physically reachable battery capacity
                 # before any remaining PV surplus is exported. Grid power is
                 # deliberately excluded from this reachability calculation.
-                pv_only_up = int(math.floor(
-                    min(max_internal_charge, surplus * eta_c) / unit_kwh + 1e-9))
-                pv_reachable_target = min(last_unit, current_unit + pv_only_up)
                 if ((minimum_soc_targets is not None or economic_target_selection) and pv_export > 1e-9
                         and next_unit < pv_reachable_target):
                     continue
@@ -728,17 +746,11 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                 total = accumulated+slot_cost
                 if next_unit not in next_costs or total < next_costs[next_unit]-1e-10:
                     next_costs[next_unit] = total
-                    next_predecessors[next_unit] = (current_unit, {
-                        "soc_start_pct": current_unit*step, "soc_end_pct": next_unit*step,
-                        "pv_kwh": pv, "load_kwh": load, "pv_to_bat_kwh": pv_to_bat,
-                        "grid_charge_kwh": grid_charge, "grid_load_kwh": grid_load,
-                        "battery_to_load_kwh": battery_to_load, "battery_sell_kwh": battery_sell,
-                        "battery_discharge_internal_kwh": battery_discharge,
-                        "battery_charge_internal_kwh": battery_charge_internal,
-                        "voluntary_grid_load_kwh": voluntary_grid_load,
-                        "economic_grid_feed": economic_grid_feed,
-                        "pv_export_kwh": pv_export, "pv_curtail_kwh": pv_curtail,
-                        "slot_cost_pln": slot_cost})
+                    next_predecessors[next_unit] = (
+                        current_unit, current_unit*step, next_unit*step, pv, load,
+                        pv_to_bat, grid_charge, grid_load, battery_to_load, battery_sell,
+                        battery_discharge, battery_charge_internal, voluntary_grid_load,
+                        economic_grid_feed, pv_export, pv_curtail, slot_cost)
         if not next_costs:
             error = RuntimeError(f"No feasible SOC state at horizon slot {index}")
             error.planner_evidence = {
@@ -750,7 +762,7 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                 'max_internal_discharge_kwh':max_internal_discharge}
             raise error
         future_buy_load = False
-        if grid_charge_allowed:
+        if grid_charge_allowed and not economic_target_selection and not preserve_buy_alternatives:
             window_end = index
             while (window_end + 1 < len(rows)
                    and buy_permissions[window_end + 1]):
@@ -812,7 +824,8 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
                         f"requested={requested_target_unit * step:.3f}:"
                         f"reachable={best_reachable_unit * step:.3f}")
         effective_target_pcts.append(effective_target_unit * step)
-        costs, predecessors = next_costs, predecessors+[next_predecessors]
+        costs = next_costs
+        predecessors.append(next_predecessors)
     candidates = [(cost, unit) for unit, cost in costs.items() if unit >= terminal_unit]
     if not candidates:
         if not allow_terminal_shortfall:
@@ -831,8 +844,16 @@ def optimize_energy_horizon(rows: list[dict], initial_soc_pct: float,
     objective, unit = min(candidates, key=lambda value: (value[0], -value[1]))
     selected_terminal_unit = unit
     flows = [None]*len(rows)
+    flow_keys = ("soc_start_pct", "soc_end_pct", "pv_kwh", "load_kwh",
+                 "pv_to_bat_kwh", "grid_charge_kwh", "grid_load_kwh",
+                 "battery_to_load_kwh", "battery_sell_kwh",
+                 "battery_discharge_internal_kwh", "battery_charge_internal_kwh",
+                 "voluntary_grid_load_kwh", "economic_grid_feed", "pv_export_kwh",
+                 "pv_curtail_kwh", "slot_cost_pln")
     for index in range(len(rows)-1, -1, -1):
-        unit, flows[index] = predecessors[index][unit]
+        predecessor = predecessors[index][unit]
+        unit = predecessor[0]
+        flows[index] = dict(zip(flow_keys, predecessor[1:]))
     for index, flow in enumerate(flows):
         soc_delta_internal = (
             float(flow["soc_end_pct"]) - float(flow["soc_start_pct"])

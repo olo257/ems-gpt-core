@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time as monotonic_clock
 import uuid
@@ -12,6 +13,7 @@ from typing import Callable
 from battery_supply_policy import GRID_FEED, battery_slot_valuations, observed_inventory
 from planner_diagnostics_service import PlannerTrace, persist_trace
 from planner_policy_service import solve_buy_policy
+from planner_backend_service import select_optimizer
 from ingestion_service import original_rce_windows
 
 from config_service import deye_program_soc_baselines
@@ -93,7 +95,14 @@ def build_planner(a: PlannerAdapters):
     active_tou_program = a.active_tou_program
     tou_program_snapshot = a.tou_program_snapshot
     record_event = a.record_event
-    solve_energy_horizon = optimize_energy_horizon
+    backend = select_optimizer(OPTIONS.get("planner_optimizer_backend", "auto"),
+                               python_solver=optimize_energy_horizon)
+    solve_energy_horizon = backend.solver
+    logger = logging.getLogger(__name__)
+    if backend.name == "python" and backend.reason != "FORCED_PYTHON":
+        logger.warning("Planner optimizer: %s (%s)", backend.name, backend.reason)
+    else:
+        logger.info("Planner optimizer: %s (%s)", backend.name, backend.reason)
 
     def _run_planner(run_type: str, attempt: dict) -> dict:
         """Run the V3 staged planner transactionally in the app-owned database."""
@@ -251,11 +260,21 @@ def build_planner(a: PlannerAdapters):
             ]
             insert_cols = ["run_id"] + stage_columns
             placeholders = ",".join(["%s"] * len(insert_cols))
-            for row in source:
-                # Every run starts fail-closed. Never inherit an HP window from
-                # the previously published plan before re-evaluating temperature.
-                values = [run_id] + [0 if c == "heat_pump_window" else row.get(c) for c in stage_columns]
-                cur.execute(f"INSERT INTO ems_gpt_plan_stage_rows ({','.join(insert_cols)}) VALUES({placeholders})", values)
+            # Batch the staging INSERTs in the same transaction. Unlike
+            # executemany(UPDATE), a multi-row INSERT reduces network round trips.
+            # Keep each batch bounded and parameterized.
+            batch_size = 32
+            for offset in range(0, len(source), batch_size):
+                batch = source[offset:offset+batch_size]
+                values = [
+                    value
+                    for row in batch
+                    for value in [run_id] + [
+                        0 if c == "heat_pump_window" else row.get(c)
+                        for c in stage_columns]
+                ]
+                value_groups = ",".join([f"({placeholders})"] * len(batch))
+                cur.execute(f"INSERT INTO ems_gpt_plan_stage_rows ({','.join(insert_cols)}) VALUES{value_groups}", values)
             audit_stage(cur, run_id, "RCE_RAW", "OK", len(source), "durable prices copied")
             ensure_deadline("RCE_RAW")
             audit_stage(cur, run_id, "FORECAST", "OK", len(source), "PV/LOAD forecast copied from durable inputs")
@@ -555,6 +574,7 @@ def build_planner(a: PlannerAdapters):
             # The planner publishes only the physical flexible-PV remainder.
             # A separate PPD run reads the frozen plan and allocates that
             # remainder to CWU, EV, export or curtailment without writing SOC.
+            previous_sale = False
             for i,item in enumerate(base):
                 row=item["row"]
                 tou_program=tou_by_index[i]
@@ -582,7 +602,8 @@ def build_planner(a: PlannerAdapters):
                         f"UNECONOMIC_BATTERY_EXPORT:{row['slot_start']}:"
                         f"sell={sell_price:.6f}:required={economics['required_sell_price']}")
                 floor=floors[i]
-                paired_buy=buy>flow_threshold and any(float(previous["battery_sell_kwh"])>flow_threshold for previous in optimization["flows"][:i])
+                paired_buy=buy>flow_threshold and previous_sale
+                previous_sale = previous_sale or float(optimization["flows"][i]["battery_sell_kwh"])>flow_threshold
                 buy_purpose="POST_SALE_RECOVERY" if paired_buy else "FUTURE_LOAD_OR_SALE_PREPARATION" if buy>flow_threshold else "NONE"
                 no_sell_pv=sell_price<=0
                 grid_policy = ("BUY_ALLOWED" if buy > flow_threshold else
@@ -603,7 +624,7 @@ def build_planner(a: PlannerAdapters):
                   planned_battery_discharge_kwh=%s,planned_sell_kwh=%s,
                   grid_policy_planned=%s,export_policy_planned=%s,battery_ac_pln_kwh=%s,
                   sell_bat_policy_allowed=%s,sell_pv_policy_allowed=%s,
-                  planned_pv_to_bat_kwh=%s,soc_updated_at=NOW(6)
+                  planned_pv_to_bat_kwh=%s,heat_pump_window=%s,soc_updated_at=NOW(6)
                   WHERE run_id=%s AND slot_start=%s""",
                   (round(item["start"],2),round(item["end"],2),round(reserve,2),
                    round(required,2),round(target,2),round(floor,2),round(floor,2),round(target,2),
@@ -611,10 +632,7 @@ def build_planner(a: PlannerAdapters):
                    round(item["charge"],6),round(item["discharge"],6),round(item["sell"],6),
                    grid_policy,export_policy,battery_costs[i],
                    int(bool(economics["eligible"]) and not item.get("economic_grid_feed")),int(sell_price>0.0),
-                   round(pv_to_bat,6),run_id,row["slot_start"]))
-                hp_window = i in hp_selected_indices
-                cur.execute("""UPDATE ems_gpt_plan_stage_rows SET heat_pump_window=%s
-                  WHERE run_id=%s AND slot_start=%s""", (hp_window,run_id,row["slot_start"]))
+                   round(pv_to_bat,6),i in hp_selected_indices,run_id,row["slot_start"]))
                 ensure_deadline("FLEX_SURPLUS")
             audit_stage(cur,run_id,"FLEX_SURPLUS","OK",len(base),
                         "physical flexible PV remainder published for separate PPD")
@@ -686,6 +704,7 @@ def build_planner(a: PlannerAdapters):
             "started_at": local_now().replace(tzinfo=None).isoformat(),
             "failed_stage": "STARTUP",
             "candidate_rows": [],
+            "optimizer_backend": {"name": backend.name, "reason": backend.reason},
         }
         trace = PlannerTrace(attempt['attempt_id'])
         attempt['trace'] = trace

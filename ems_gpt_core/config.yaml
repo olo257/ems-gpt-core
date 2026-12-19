@@ -1,5 +1,5 @@
 name: EMS-GPT Core
-version: "0.40.93"
+version: "0.41.0"
 slug: ems_gpt_core
 description: Niezależny silnik planowania i analityki EMS-GPT
 url: https://github.com/olo257/ems-gpt-core
@@ -21,6 +21,7 @@ services:
 options:
   timezone: Europe/Warsaw
   slot_minutes: 15
+  planner_optimizer_backend: auto
   command_ttl_seconds: 960
   telemetry_degraded_seconds: 120
   telemetry_stale_seconds: 300
@@ -62,6 +63,7 @@ schema:
   agent_api_token: password?
   timezone: str
   slot_minutes: int(15,15)
+  planner_optimizer_backend: list(auto|python)
   command_ttl_seconds: int(60,1800)
   telemetry_degraded_seconds: int(60,600)
   telemetry_stale_seconds: int(120,1800)
