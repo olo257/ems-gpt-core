@@ -19,10 +19,113 @@ def market_kind(row: dict | None) -> str:
     return "NEUTRAL"
 
 
+
+BUY_RECHECK_MINUTES = 120
+BUY_HISTORY_HOURS = 26
+
+
+def valid_number(value, minimum=0., maximum=math.inf):
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and minimum <= number <= maximum else None
+
+
+def closed_buy_windows(rows, start, step):
+    """Newest first; only contiguous published BUY slots with a known end."""
+    by_time = {row["slot_start"]: row for row in rows}
+    oldest_end = start - timedelta(minutes=BUY_RECHECK_MINUTES)
+    for end in sorted(by_time, reverse=True):
+        if not oldest_end <= end <= start or market_kind(by_time[end]) == "BUY":
+            continue
+        cursor, window = end-step, []
+        while cursor in by_time:
+            row = by_time[cursor]
+            if market_kind(row) != "BUY" or not row.get("plan_published"):
+                break
+            window.append(row)
+            cursor -= step
+        if window:
+            yield end, list(reversed(window))
+
+
+def completed_buy_checks(rows, start, step, options, buy_accounted_through):
+    """Measure the whole window; a later published plan already uses fresh SOC."""
+    checks = []
+    capacity = float(options.get("battery_capacity_kwh", 15.))
+    for end, window in closed_buy_windows(rows, start, step):
+        charges = [valid_number(row.get("planned_battery_charge_kwh")) for row in window]
+        actuals = [valid_number(row.get("actual_battery_charge_kwh")) for row in window]
+        planned = sum(charges) if all(v is not None for v in charges) else None
+        actual = sum(actuals) if all(v is not None for v in actuals) else None
+        missing = max(0., planned-actual) if planned is not None and actual is not None else None
+        target = valid_number(window[-1].get("soc_end_plan_pct"), maximum=100.)
+        end_soc = valid_number(window[-1].get("soc_end_pct"), maximum=100.)
+        required = valid_number(window[-1].get("soc_required_pct"), maximum=100.)
+        gap = max(0., target-end_soc) if target is not None and end_soc is not None else None
+        coverage_gap = max(0., required-end_soc)*capacity/100 if required is not None and end_soc is not None else None
+        shortfall = ((missing is not None and missing >= .25) or (gap is not None and gap >= 2.)
+                     or (coverage_gap is not None and coverage_gap >= .25))
+        status = "SHORTFALL" if shortfall else (
+            "WAITING_TELEMETRY" if missing is None or gap is None else "ON_PLAN")
+        # A successful publication after the window already optimizes from the
+        # actual SOC. Keep the historical diagnostic, but don't buy again for
+        # that same loss. PPD failure has its own independent retry trigger.
+        if shortfall and buy_accounted_through is not None and buy_accounted_through >= end:
+            status = "REPLANNED"
+        checks.append({"window_start": window[0]["slot_start"].isoformat(), "window_end": end.isoformat(),
+                       "slots": len(window), "planned_charge_kwh": planned,
+                       "actual_charge_kwh": actual, "missing_charge_kwh": missing,
+                       "soc_shortfall_pct": gap, "required_soc_pct": required,
+                       "actual_end_soc_pct": end_soc, "coverage_shortfall_kwh": coverage_gap,
+                       "status": status})
+    return checks
+
+
+def refresh_buy_observations(cur, rows, start, step):
+    """Re-read raw historical samples, including slots already closed as outages.
+
+    A missing power measurement is not a measured zero. Require 80% of
+    minute samples and measurements near both ends before extrapolating.
+    """
+    windows = list(closed_buy_windows(rows, start, step))
+    if not windows:
+        return
+    candidates = {row["slot_start"]: row for _, window in windows for row in window}
+    cur.execute("""SELECT slot_start,captured_at,battery_charge_power_w,soc_pct
+      FROM ems_gpt_telemetry_snapshots WHERE captured_at>=%s AND captured_at<%s
+      ORDER BY captured_at""", (min(candidates), max(candidates)+step))
+    readings = {slot: [] for slot in candidates}
+    for sample in cur.fetchall():
+        slot = sample["slot_start"]
+        if slot in readings and slot <= sample["captured_at"] < slot+step:
+            readings[slot].append(sample)
+    for slot, row in candidates.items():
+        samples = readings[slot]
+        power = [(sample["captured_at"], valid_number(sample.get("battery_charge_power_w")))
+                 for sample in samples]
+        power = [(at, value) for at, value in power if value is not None]
+        # Distinct minutes prevent duplicated observations from inflating coverage.
+        minutes = {int((at-slot).total_seconds()//60) for at, _ in power}
+        duration = step.total_seconds()/60
+        reliable = (len(minutes) >= math.ceil(duration*.8) and min(minutes) <= 2
+                    and max(minutes) >= duration-3)
+        row["actual_battery_charge_kwh"] = (sum(v for _, v in power)/len(power)*duration/60/1000
+                                            if reliable else None)
+        soc = [(sample["captured_at"], valid_number(sample.get("soc_pct"), maximum=100.))
+               for sample in samples]
+        soc = [(at, value) for at, value in soc if value is not None and at >= slot+step-timedelta(minutes=2)]
+        row["soc_end_pct"] = soc[-1][1] if soc else None
+
+
 def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: datetime | None,
                    rows: list[dict], sample: dict | None, forecast_changes: list[dict],
                    heating_counts: list[dict], options: dict,
-                   recovered: bool = False, planner_failed: bool = False) -> dict:
+                   recovered: bool = False, planner_failed: bool = False,
+                   buy_accounted_through: datetime | None = None) -> dict:
     """Compare telemetry at its timestamp and matching forecast slots, never raw slot ends."""
     now, start = clock.replace(tzinfo=None), current_slot.replace(tzinfo=None)
     step = timedelta(minutes=int(options.get("slot_minutes", 15)))
@@ -65,31 +168,12 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if measured < reserve or (discharge > charge and projected < reserve):
             reasons.append("SOC_RESERVE_AT_RISK")
 
-    # A closed BUY is checked even when no replan is needed. Check actual battery
-    # charge, not total grid import (which also includes household consumption).
-    after_buy = bool(previous and market_kind(previous) == "BUY" and market_kind(active) != "BUY")
-    buy_check = None
-    if after_buy:
-        planned = float(previous.get("planned_battery_charge_kwh") or 0.)
-        actual = previous.get("actual_battery_charge_kwh")
-        missing = max(0., planned-float(actual)) if actual is not None else None
-        target = previous.get("soc_end_plan_pct")
-        end_soc = previous.get("soc_end_pct")
-        gap = max(0., float(target)-float(end_soc)) if target is not None and end_soc is not None else None
-        required = previous.get("soc_required_pct")
-        coverage_gap = max(0., float(required)-float(end_soc)) if required is not None and end_soc is not None else None
-        missing_energy = (coverage_gap*float(options.get("battery_capacity_kwh", 15.))/100
-                          if coverage_gap is not None else None)
-        shortfall = ((missing is not None and missing >= .25) or (gap is not None and gap >= 2.)
-                     or (missing_energy is not None and missing_energy >= .25))
-        buy_check = {"window_end": start.isoformat(), "planned_charge_kwh": planned,
-                     "actual_charge_kwh": actual, "missing_charge_kwh": missing,
-                     "soc_shortfall_pct": gap, "required_soc_pct": required,
-                     "actual_end_soc_pct": end_soc, "coverage_shortfall_kwh": missing_energy,
-                     "status": "SHORTFALL" if shortfall else (
-                         "WAITING_TELEMETRY" if missing is None or gap is None else "ON_PLAN")}
-        if shortfall:
-            reasons.append("BUY_EXECUTION_SHORTFALL")
+    # Reconstruct pending windows from durable slot rows, not process memory.
+    buy_checks = completed_buy_checks(rows, start, step, options, buy_accounted_through)
+    if any(check["status"] == "SHORTFALL" for check in buy_checks):
+        reasons.append("BUY_EXECUTION_SHORTFALL")
+    buy_check = next((check for check in buy_checks if check["status"] == "SHORTFALL"),
+                     buy_checks[0] if buy_checks else None)
 
     conditioning = None
     if (previous and previous.get("actual_mode") == "OBSERVED"
@@ -120,7 +204,7 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
             "forecast_changes_kwh": changes, "buy_completion": buy_check,
-            "completed_hp_slot": conditioning}
+            "completed_hp_slot": conditioning, "buy_completions": buy_checks}
 
 
 def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
@@ -137,7 +221,7 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
           heat_pump_window,forecast_heat_pump_load_kwh,actual_mode,
           actual_heating_consumed_kwh,actual_cooling_consumed_kwh
           FROM ems_gpt_slots WHERE slot_start BETWEEN %s AND %s ORDER BY slot_start""",
-          (start-step, start+step))
+          (start-timedelta(hours=BUY_HISTORY_HOURS), start+step))
         rows = list(cur.fetchall())
         cur.execute("""SELECT captured_at,soc_pct,battery_charge_power_w,battery_discharge_power_w
           FROM ems_gpt_telemetry_snapshots WHERE captured_at<=%s AND captured_at>=%s
@@ -159,8 +243,23 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
             cur.execute("SELECT reason_json FROM ems_gpt_hp_schedule WHERE slot_start=%s", (start,))
             schedule = hp_schedule_details(cur.fetchone() or {})
             profile_changed = schedule.get("profile_key") != profile.key()
+        refresh_buy_observations(cur, rows, start, step)
+        # Publication may finish across a BUY boundary. Only a plan whose
+        # input horizon began after the boundary has read post-BUY SOC.
+        buy_accounted_through = None
+        windows = list(closed_buy_windows(rows, start, step))
+        if last_published_at is not None and any(end <= last_published_at.replace(tzinfo=None)
+                                                 for end, _ in windows):
+            cur.execute("""SELECT MIN(slot_start) horizon_start FROM ems_gpt_plan_stage_rows
+              WHERE run_id=(SELECT run_id FROM ems_gpt_plan_runs WHERE status='PUBLISHED'
+                AND published_at<=%s ORDER BY published_at DESC LIMIT 1)""",
+                        (last_published_at.replace(tzinfo=None),))
+            horizon = (cur.fetchone() or {}).get("horizon_start")
+            if horizon is not None:
+                buy_accounted_through = horizon-step
     report = replan_reasons(clock, current_slot, last_published_at, rows, sample,
-                            forecasts, list(heating.values()), options, recovered, planner_failed)
+                            forecasts, list(heating.values()), options, recovered, planner_failed,
+                            buy_accounted_through)
     if profile_changed:
         report["reasons"].append("HP_SETTINGS_CHANGED")
     return report

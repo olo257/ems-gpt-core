@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from dataclasses import fields
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from replan_policy_service import replan_reasons, inspect_replan_inputs
+from replan_policy_service import replan_reasons, inspect_replan_inputs, refresh_buy_observations
 from scheduler_service import should_run_slot_replan, run_scheduler, SchedulerAdapters
 
 
@@ -137,6 +137,80 @@ class ReplanPolicyTests(unittest.TestCase):
         self.assertEqual(report['buy_completion']['status'],'WAITING_TELEMETRY')
         self.assertNotIn('BUY_EXECUTION_SHORTFALL',report['reasons'])
         self.assertIsNone(self.check([previous,self.row(0,'BUY'),self.row(15,'BUY')])['buy_completion'])
+
+    def late_buy_rows(self, delay):
+        rows = [self.row(offset, "BUY" if -60 <= offset < 0 else "NEUTRAL")
+                for offset in range(-75, delay+30, 15)]
+        for row in rows:
+            if row["buy_window"]:
+                row.update(planned_battery_charge_kwh=1.0, actual_battery_charge_kwh=0.,
+                           soc_end_pct=50., actual_mode="MISSING_OUTAGE")
+        return rows
+
+    def buy_samples(self, *, failed=False, missing_power=False, missing_soc=False):
+        readings = []
+        for minute in range(-60, 0):
+            slot = self.start + timedelta(minutes=(minute//15)*15)
+            readings.append(dict(slot_start=slot, captured_at=self.start+timedelta(minutes=minute),
+                                 battery_charge_power_w=None if missing_power else (
+                                     0. if failed and minute < -15 else 4000.),
+                                 soc_pct=None if missing_soc else 50.))
+        return readings
+
+    def delayed_report(self, delay, samples, accounted=None, recovered=False):
+        rows = self.late_buy_rows(delay)
+        slot = self.start + timedelta(minutes=delay)
+        cursor = Mock()
+        cursor.fetchall.return_value = samples
+        refresh_buy_observations(cursor, rows, slot, timedelta(minutes=15))
+        return replan_reasons(slot+timedelta(minutes=2), slot, self.published, rows, None,
+                              [], [], {"battery_capacity_kwh":15., "battery_max_power_kw":5.},
+                              recovered=recovered, buy_accounted_through=accounted)
+
+    def test_late_telemetry_at_15_30_60_minutes_and_restart(self):
+        for delay in (15, 30, 60):
+            with self.subTest(delay=delay):
+                for waiting in range(0, delay, 15):
+                    result = self.delayed_report(waiting, [])
+                    self.assertEqual(result["buy_completion"]["status"], "WAITING_TELEMETRY")
+                    self.assertNotIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+                # New rows and cursor each invocation model an independent process.
+                result = self.delayed_report(delay, self.buy_samples(failed=True), recovered=True)
+                self.assertEqual(result["buy_completion"]["status"], "SHORTFALL")
+                self.assertEqual(result["buy_completion"]["slots"], 4)
+                self.assertAlmostEqual(result["buy_completion"]["missing_charge_kwh"], 3.)
+                self.assertIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+                self.assertIn("TELEMETRY_RECOVERED", result["reasons"])
+                self.assertEqual(self.delayed_report(delay, self.buy_samples())["reasons"], [])
+
+    def test_late_completion_after_replan_is_diagnostic_only(self):
+        result = self.delayed_report(60, self.buy_samples(failed=True),
+                                     accounted=self.start+timedelta(minutes=15))
+        self.assertEqual(result["buy_completion"]["status"], "REPLANNED")
+        self.assertNotIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+        # A plan started before the end does not account for that BUY.
+        result = self.delayed_report(60, self.buy_samples(failed=True),
+                                     accounted=self.start-timedelta(minutes=15))
+        self.assertIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+
+    def test_missing_and_sparse_raw_power_is_not_zero(self):
+        for samples in (self.buy_samples(missing_power=True), self.buy_samples()[::15]):
+            result = self.delayed_report(30, samples)
+            self.assertEqual(result["buy_completion"]["status"], "WAITING_TELEMETRY")
+            self.assertIsNone(result["buy_completion"]["actual_charge_kwh"])
+            self.assertNotIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+
+    def test_late_buy_window_does_not_repeat_indefinitely(self):
+        result = self.delayed_report(135, self.buy_samples(failed=True))
+        self.assertIsNone(result["buy_completion"])
+        self.assertNotIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
+
+    def test_long_buy_failure_missed_by_last_quarter_only(self):
+        result = self.delayed_report(0, self.buy_samples(failed=True))
+        self.assertEqual(result["buy_completion"]["planned_charge_kwh"], 4.)
+        self.assertEqual(result["buy_completion"]["actual_charge_kwh"], 1.)
+        self.assertEqual(result["buy_completion"]["soc_shortfall_pct"], 0.)
+        self.assertIn("BUY_EXECUTION_SHORTFALL", result["reasons"])
 
     def test_missing_plan_recovery_and_failure_triggers(self):
         following=self.row(15);following['plan_published']=0

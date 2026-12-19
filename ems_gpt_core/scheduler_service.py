@@ -180,7 +180,7 @@ def run_scheduler(a: SchedulerAdapters) -> None:
     recovery_rebuild_day = None
     telemetry_recovery_pending = True
     telemetry_was_lost = False
-    last_buy_completion = None
+    last_buy_completions = set()
     todo_archive_day = None
     def module_activity(module: str, activity: str, status: str | None = None) -> None:
         with a.lock:
@@ -325,12 +325,18 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                     planner_failed=bool(a.state.get("planner_failure_latched")
                                         or a.state.get("ppd_failure_latched")),
                 )
-                completion = trigger.get("buy_completion")
-                completion_key = (completion["window_end"], completion["status"]) if completion else None
-                if completion and completion_key != last_buy_completion:
-                    a.record_event("buy_window_completion_check", "planner", completion,
-                                   "WARNING" if completion["status"] != "ON_PLAN" else "INFO")
-                    last_buy_completion = completion_key
+                completions = trigger.get("buy_completions")
+                if completions is None:  # compatibility with older monitor adapters
+                    completions = [trigger["buy_completion"]] if trigger.get("buy_completion") else []
+                current_completion_keys = set()
+                for completion in completions:
+                    completion_key = (completion["window_end"], completion["status"])
+                    current_completion_keys.add(completion_key)
+                    if completion_key not in last_buy_completions:
+                        a.record_event("buy_window_completion_check", "planner", completion,
+                                       "WARNING" if completion["status"] in (
+                                           "SHORTFALL", "WAITING_TELEMETRY") else "INFO")
+                last_buy_completions = current_completion_keys
                 with a.lock:
                     a.state["replan_monitor"] = {"checked_at": clock.isoformat(), **trigger}
             hp_settings_changed = "HP_SETTINGS_CHANGED" in trigger["reasons"]
