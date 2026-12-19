@@ -48,6 +48,7 @@ class ApiAdapters:
     slot_column_audit: Callable
     html: str
     icon_path: str = "/app/icon.png"
+    performance_snapshot: Callable | None = None
 
 
 def build_handler(a: ApiAdapters):
@@ -108,6 +109,17 @@ def build_handler(a: ApiAdapters):
                                "telemetry_consecutive_failures": STATE.get("telemetry_consecutive_failures"),
                                "last_telemetry_success": STATE.get("last_telemetry_success")}
                 return self.json(payload, HTTPStatus.OK if payload["ok"] else HTTPStatus.SERVICE_UNAVAILABLE)
+            if path.endswith("/api/performance"):
+                hours = parse_qs(urlparse(self.path).query).get("hours", ["1"])[0]
+                if hours not in ("1", "6", "24", "48"):
+                    return self.json({"error": "invalid_range"}, HTTPStatus.BAD_REQUEST)
+                if a.performance_snapshot is None:
+                    return self.json({"error": "monitor_unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                try:
+                    return self.json(a.performance_snapshot(int(hours)))
+                except Exception:
+                    LOG.exception("performance snapshot failed")
+                    return self.json({"error": "monitor_unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
             if path.endswith("/api/status") or path == "/api/status":
                 with LOCK:
                     payload = dict(STATE)
@@ -421,13 +433,16 @@ def build_handler(a: ApiAdapters):
                     health = "RUNNING" if result.get("status") != "WAITING" else "WAITING"
                     with LOCK:
                         STATE["modules"]["planner"] = health
-                        STATE["modules"]["ppd"] = ("DEGRADED" if ppd.get("status") == "ERROR" else health)
+                        ppd_status = ppd.get("status")
+                        STATE["modules"]["ppd"] = ("RUNNING" if ppd_status == "COMPLETED" and health == "RUNNING"
+                                                   else "WAITING" if ppd_status in ("WAITING", "WAITING_FOR_PLAN") or health == "WAITING"
+                                                   else "DEGRADED")
                         STATE["module_details"]["planner"] = {
                             "activity": "Plan opublikowany" if health == "RUNNING" else "Oczekiwanie na komplet danych",
                             "updated_at": completed_at}
                         STATE["module_details"]["ppd"] = {
                             "activity": (f"Błąd PPD: {ppd.get('error')}" if ppd.get("status") == "ERROR"
-                                         else "Decyzje PPD odświeżone" if health == "RUNNING"
+                                         else "Decyzje PPD odświeżone" if STATE["modules"]["ppd"] == "RUNNING"
                                          else "Oczekiwanie na plan"),
                             "updated_at": completed_at}
                         STATE["planner_failure_latched"] = None

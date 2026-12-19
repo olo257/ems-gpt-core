@@ -1,3 +1,14 @@
+## 0.41.1 — monitoring wydajności i status PPD
+
+- WebUI pokazuje rzeczywiście wybrany silnik planera i przyczynę wyboru.
+- Monitor mierzy CPU procesu (100% = jeden rdzeń), RAM RSS, widoczne w
+  kontenerze CPU i RAM systemu oraz czas zakończonego przebiegu planera.
+- Próbka co 5 s; historia w pamięci do 48 h (reset przy restarcie dodatku),
+  wykresy 1/6/24/48 h, maksima w przedziałach. Bez zapisu w MariaDB.
+- Naprawiono nadpisywanie statusu modułu PPD przez starszy status schedulera
+  po wykonaniu ręcznego planera oraz raportowanie wyniku cyklu RCE.
+  Reguły PPD, planowania, executor i wymagania SOC pozostają bez zmian.
+
 ## 0.41.0 — nowy silnik obliczeniowy planera (Cython ARM64)
 
 - Zoptymalizowano referencyjny solver Python: dokładne ograniczanie siatki SOC,

@@ -24,6 +24,7 @@ from ha_gateway_service import HomeAssistantAdapters, build_home_assistant_gatew
 from ingestion_service import IngestionAdapters, build_ingestion
 from materialization_service import MaterializationAdapters, build_materializations
 from planner_service import PlannerAdapters, build_planner
+from performance_monitor import PerformanceMonitor
 from ppd_service import PpdAdapters, build_ppd_runner
 from scheduler_service import SchedulerAdapters, publish_current_slot_prices, run_scheduler
 from schema_service import ensure_runtime_schema as ensure_runtime_schema_service
@@ -36,7 +37,7 @@ from telemetry_service import TelemetryAdapters, build_telemetry
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.0"
+APP_VERSION = "0.41.1"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -256,7 +257,21 @@ _PLANNER = build_planner(PlannerAdapters(
     prepare_buy_windows=lambda rows, cur, soc=None: _INGESTION.ensure_buy_window_capacity(rows, cur, soc),
 ))
 optimize_hp_heating_slots = _PLANNER.optimize_hp_heating_slots
-run_planner = _PLANNER.run_planner
+PERFORMANCE = PerformanceMonitor(_PLANNER.optimizer_backend)
+
+
+def run_planner(run_type="scheduled"):
+    started = time.monotonic()
+    status = "ERROR"
+    try:
+        result = _PLANNER.run_planner(run_type)
+        status = result.get("status", "UNKNOWN")
+        return result
+    finally:
+        try:
+            PERFORMANCE.record_plan(time.monotonic() - started, status)
+        except Exception:
+            LOG.exception("performance plan observation failed")
 
 _PPD = build_ppd_runner(PpdAdapters(
     options=OPTIONS, db=db, slot_start=slot_start, record_event=record_event,
@@ -433,6 +448,7 @@ Handler = build_handler(ApiAdapters(
     database_audit=database_audit,
     database_catalog=database_catalog,
     slot_column_audit=slot_column_audit,
+    performance_snapshot=PERFORMANCE.snapshot,
 ))
 
 
@@ -471,6 +487,7 @@ def main() -> None:
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     try:
+        PERFORMANCE.start()
         initialize()
         record_event("executor_startup_mode", "executor", startup_executor,
                      "INFO" if startup_executor["mode"] == "LIVE" else "WARNING")
@@ -479,6 +496,7 @@ def main() -> None:
         LOG.info("%s %s started; executor=%s", APP_NAME, APP_VERSION, startup_executor["mode"])
         server_thread.join()
     finally:
+        PERFORMANCE.stop()
         server.shutdown()
         server.server_close()
 

@@ -1,6 +1,6 @@
 # EMS-GPT Core
 
-Wersja wydania: **0.41.0**.
+Wersja wydania: **0.41.1**.
 
 Dokumenty obowiązujące:
 

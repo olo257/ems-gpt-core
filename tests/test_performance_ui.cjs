@@ -1,0 +1,10 @@
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const html = fs.readFileSync('ems_gpt_core/webui.html','utf8');
+const src=html.match(/\(function initPerformance\(\)\{[\s\S]*?\n\}\)\(\);/)[0];
+const elements = new Map(), intervals = [];
+const ctx = new Proxy({}, {get:(target,key)=>target[key]||(target[key]=()=>{})});
+const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',className:'',value:'1',clientWidth:320,clientHeight:175,getContext:()=>ctx,setAttribute(){},addEventListener(){},closest:()=>({addEventListener(){}})});return elements.get(id)};
+const payload={backend:{name:'cython',reason:'NATIVE_VALIDATED'},from:100,to:150,monitor_started_at:100,sample_interval_s:5,bucket_seconds:15,sample_count:2,latest:{timestamp:150,cpu_pct:110,rss_mib:60,system_cpu_pct:40,system_ram_pct:50},last_plan:{duration_s:.5,status:'PUBLISHED',finished_at:150},points:[{timestamp:130,cpu_pct:null,rss_mib:50},{timestamp:150,cpu_pct:150,rss_mib:60}]};
+let fail=false;
+const context={document:{getElementById:element,visibilityState:'visible'},window:{devicePixelRatio:1,addEventListener(){}},apiFetch:async url=>{assert(url.startsWith('api/performance?hours='));return {ok:!fail,json:async()=>payload};},setInterval:fn=>intervals.push(fn),console};
+(async()=>{vm.runInNewContext(src,context);await new Promise(setImmediate);assert.equal(element('perfBackend').textContent,'Cython');assert.equal(element('perfCpu').textContent,'110 %');assert.equal(element('perfRam').textContent,'60 MiB');assert.equal(element('perfPlan').textContent,'0,5 s');assert(element('perfStatus').className.includes('ok'));fail=true;intervals[0]();await new Promise(setImmediate);assert(element('perfStatus').className.includes('no'));console.log('Performance WebUI OK');})().catch(error=>{console.error(error);process.exitCode=1;});
