@@ -7,7 +7,17 @@ sys.path[:0]=[str(ROOT/"benchmarks"),str(ROOT/"ems_gpt_core")]
 from planner_performance import cases,audit
 from planner_policy_service import solve_buy_policy
 from battery_supply_policy import BatteryInventory
-from solvers import LABELS,select
+from solvers import LABELS as NATIVE_LABELS, select as select_native
+from planner_backend_service import select_optimizer
+LABELS = ("python",) + NATIVE_LABELS
+
+def select(label):
+    if label != "python":
+        return select_native(label)
+    backend = select_optimizer("python")
+    if backend.name != "python" or backend.reason != "FORCED_PYTHON":
+        raise RuntimeError(f"unexpected backend {backend}")
+    return backend.solver
 
 def rss_kib(field="VmRSS:"):
     for line in Path("/proc/self/status").read_text().splitlines():
@@ -65,8 +75,9 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--offset",type=int,default=0);ap.add_argument("--limit",type=int,default=18)
     ap.add_argument("--output",type=Path,required=True)
+    ap.add_argument("--revision", default="untracked")
     args=ap.parse_args()
-    out=dict(architecture=platform.machine(),python=platform.python_version(),
+    out=dict(revision=args.revision,architecture=platform.machine(),python=platform.python_version(),
         baseline="85a3d192c9f7a998daf3fc3b8212af7def2b37eb",results=[])
     for idx,item in enumerate(list(cases())[args.offset:args.offset+args.limit]):
         # Rotate order to reduce systematic first/last timing bias.
