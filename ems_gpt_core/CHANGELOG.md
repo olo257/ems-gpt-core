@@ -1,3 +1,20 @@
+## 0.41.3 — Cython V2
+
+- Gęsty, natywny kernel Cython V2 ogranicza alokacje i rozmiar poprzedników.
+  Zachowuje algorytm, reguły SOC, PPD, ekonomię i kontrakt executora.
+- Domyślna kolejność: V2 → V1 → Python, z weryfikacją startową; można
+  wymusić V1 lub Python bez zmiany bazy danych.
+- Kompilacja obu silników w obrazie ARM64; osobny etap kompilacji,
+  kontrolowany fingerprint źródeł i zgodność wrappera z kernelem.
+- WebUI i diagnostyka pokazują wersję silnika i przyczynę fallbacku.
+- Walidacja ARM64: 108/108 identycznych wyników i checkpointów; 45,27 →
+  6,76 s łącznego CPU (6,70×); maksymalny RSS 111,28 → 24,48 MiB (−78%).
+  554 testy regresji referencyjnej i 554 z V2, po 400 porównań z Pythonem,
+  zgodność anulowania, fallback i 1000 powtórzeń. [CI](https://github.com/olo257/ems-gpt-core/actions/runs/50571045082).
+  Pomiary CPU i RSS dotyczą solvera/polityki w obrazie ARM64 w CI, nie całego
+  cyklu oraz RAM kontenera na Raspberry Pi; nie dowodzą usunięcia wycieku.
+- Brak zmian schematu bazy, danych HA i konfiguracji użytkownika.
+
 ## 0.41.2 — naprawa uruchamiania monitoringu WebUI
 
 - Usunięto błąd automatycznego wstawiania średnika w JavaScript; monitor

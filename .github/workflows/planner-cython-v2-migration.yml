@@ -1,0 +1,93 @@
+name: Planner Cython V2 migration (ARM64)
+on:
+  push:
+    branches:
+      - migration/cython-v2-20261220
+  pull_request:
+    paths:
+      - 'ems_gpt_core/planner*'
+      - 'ems_gpt_core/build/**'
+      - 'ems_gpt_core/tests/**'
+      - 'ems_gpt_core/Dockerfile'
+      - 'ems_gpt_core/webui.html'
+      - 'experimental/cython_v2/**'
+      - '.github/workflows/planner-cython-v2-migration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 18, 36, 54, 72, 90]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native ARM64 host
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          mkdir -p results
+      - name: Build ARM64 add-on image (local runner only)
+        run: docker build --platform linux/arm64 -t ems-gpt-v2-ci ./ems_gpt_core
+      - name: Verify production selector and metadata
+        run: |
+          docker run --rm --entrypoint python ems-gpt-v2-ci -c '
+          import platform,sys
+          from planner_backend_service import select_optimizer
+          assert platform.machine()=="aarch64"
+          assert sys.version_info[:2]==(3,13)
+          for requested,expected in [("auto","cython_v2"),("cython_v2","cython_v2"),("cython_v1","cython_v1"),("python","python")]:
+              x=select_optimizer(requested)
+              assert x.name==expected, x
+              assert x.reason==("FORCED_PYTHON" if requested=="python" else "NATIVE_VALIDATED"), x
+              print(requested,x)
+          '
+          docker run --rm --entrypoint sh ems-gpt-v2-ci -c '! command -v gcc && ! command -v cython'
+      - name: Compare exact 18-case partition in final ARM64 image
+        env:
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/benchmark.py --offset "$OFFSET" --limit 18 --output "/results/arm64-$OFFSET.json"
+      - name: Actual fallback from unavailable V2 to V1
+        if: matrix.offset == 0
+        run: |
+          docker run --rm --entrypoint sh ems-gpt-v2-ci -c 'mv /app/planner_dispatch_cython_v2.py /tmp/disabled-v2.py && python -c "from planner_backend_service import select_optimizer; x=select_optimizer(); assert x.name==\"cython_v1\" and x.reason.startswith(\"FALLBACK_cython_v2=\"), x; print(x)"'
+      - name: Full regression and edge cases in final ARM64 image
+        if: matrix.offset == 0
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-v2-ci -m unittest discover -s /repo/ems_gpt_core/tests -q 2>&1 | tee results/regression-reference.log
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/regression.py 2>&1 | tee results/regression-v2.log
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/validate.py 2>&1 | tee results/equivalence.log
+          node tests/test_performance_ui.cjs | tee results/performance-ui.log
+      - name: Repeated solves retained process RSS
+        if: matrix.offset == 0
+        shell: bash
+        run: |
+          set -o pipefail
+          for label in cython_v1 cython_v2; do
+            docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/repeat.py "$label" | tee "results/repeat-$label.log"
+          done
+      - name: Verify Python-only ARM64 image fallback
+        if: matrix.offset == 0
+        shell: bash
+        run: |
+          set -o pipefail
+          docker build --platform linux/arm64 --build-arg BUILD_CYTHON=0 -t ems-gpt-python-ci ./ems_gpt_core
+          docker run --rm --entrypoint python ems-gpt-python-ci -c '
+          from planner_backend_service import select_optimizer
+          x=select_optimizer("auto")
+          assert x.name=="python" and x.reason.startswith("FALLBACK_cython_v2=") and "cython_v1=" in x.reason, x
+          print(x)'
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" --entrypoint python ems-gpt-python-ci -m unittest discover -s /repo/ems_gpt_core/tests -q 2>&1 | tee results/regression-python-only.log
+      - name: Store benchmark artifacts (no release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cython-v2-arm64-${{ matrix.offset }}
+          path: results/
+          if-no-files-found: warn

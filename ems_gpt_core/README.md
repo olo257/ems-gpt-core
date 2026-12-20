@@ -1,6 +1,6 @@
 # EMS-GPT Core
 
-Wersja wydania: **0.41.2**.
+Wersja kodu: **0.41.3**.
 
 Dokumenty obowiązujące:
 
@@ -12,9 +12,9 @@ Dokumenty obowiązujące:
 Materiały dawnych wydań zostały przeniesione do [`docs/archive/`](docs/archive/)
 i nie są bieżącą specyfikacją.
 
-Planer domyślnie wybiera zweryfikowany silnik Cython ARM64; w konfiguracji
-dodatku `planner_optimizer_backend: python` i restart pozwalają wymusić
-referencyjny Python. Szczegóły: [DOCS.md](DOCS.md#silnik-planera-od-0410).
+Planer domyślnie wybiera zweryfikowany silnik Cython V2 ARM64. V1 i Python
+pozostają dostępne do awaryjnego powrotu. Szczegóły: [DOCS.md](DOCS.md#silnik-planera-od-0410)
+i [procedura migracji](../experimental/cython_v2/MIGRATION.md).
 
 Najważniejsze reguły wykonawcze:
 

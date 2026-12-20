@@ -316,10 +316,10 @@ async function tick(){const appStatus=document.getElementById('appStatus');try{c
   function drawAll(){if(!current)return;draw(el('perfCpuChart'),current,'cpu_pct','#50e0a0',100);draw(el('perfRamChart'),current,'rss_mib','#6ab7ff',50);}
   function render(data){
     current=data;const b=data.backend||{},latest=data.latest||{},plan=data.last_plan||{};
-    const native=b.name==='cython';el('perfBackend').textContent=native?'Cython':b.name==='python'?'Python':'Nieznany silnik';
-    el('perfBackend').className='value '+(native?'ok':'warn');
+    const names={cython:'Cython V1',cython_v1:'Cython V1',cython_v2:'Cython V2',python:'Python'};const native=['cython','cython_v1','cython_v2'].includes(b.name);el('perfBackend').textContent=names[b.name]||'Nieznany silnik';
+    el('perfBackend').className='value '+(native&&!String(b.reason||'').startsWith('FALLBACK_')?'ok':'warn');
     const reasons={NATIVE_VALIDATED:'Moduł natywny zweryfikowany',FORCED_PYTHON:'Python wymuszony w konfiguracji',NATIVE_SOURCE_MISMATCH:'Niezgodność źródeł',NATIVE_ABI_MISMATCH:'Niezgodność ABI',NATIVE_SIGNATURE_MISMATCH:'Niezgodność sygnatury',NATIVE_SELF_TEST_MISMATCH:'Niezgodność testu startowego'};
-    el('perfReason').textContent=reasons[b.reason]||(b.reason||'Brak informacji');
+    el('perfReason').textContent=reasons[b.reason]||(String(b.reason||'').startsWith('FALLBACK_')?'Tryb awaryjny: '+b.reason.slice(9):(b.reason||'Brak informacji'));
     el('perfCpu').textContent=val(latest.cpu_pct,'%');el('perfRam').textContent=val(latest.rss_mib,'MiB');
     el('perfSystem').textContent=val(latest.system_cpu_pct,'%')+' / '+val(latest.system_ram_pct,'%');
     el('perfPlan').textContent=finite(plan.duration_s)?plan.duration_s.toLocaleString('pl-PL',{maximumFractionDigits:3})+' s':'—';el('perfPlanStatus').textContent=plan.finished_at?date(plan.finished_at)+' · '+plan.status:'Brak zakończonego przebiegu';

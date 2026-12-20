@@ -99,7 +99,7 @@ def build_planner(a: PlannerAdapters):
                                python_solver=optimize_energy_horizon)
     solve_energy_horizon = backend.solver
     logger = logging.getLogger(__name__)
-    if backend.name == "python" and backend.reason != "FORCED_PYTHON":
+    if backend.reason.startswith("FALLBACK_") or (backend.name == "python" and backend.reason != "FORCED_PYTHON"):
         logger.warning("Planner optimizer: %s (%s)", backend.name, backend.reason)
     else:
         logger.info("Planner optimizer: %s (%s)", backend.name, backend.reason)

@@ -21,7 +21,7 @@ const element=id=>{
   }
   return elements.get(id);
 };
-const payload={backend:{name:'cython',reason:'NATIVE_VALIDATED'},from:100,to:150,
+const payload={backend:{name:'cython_v2',reason:'NATIVE_VALIDATED'},from:100,to:150,
   monitor_started_at:100,sample_interval_s:5,bucket_seconds:15,sample_count:2,
   latest:{timestamp:150,cpu_pct:110,rss_mib:60,system_cpu_pct:40,system_ram_pct:50},
   last_plan:{duration_s:.543,status:'PUBLISHED',finished_at:150},
@@ -40,7 +40,7 @@ const settle=()=>new Promise(setImmediate);
 (async()=>{
   vm.runInNewContext(src,context);await settle();
   assert.deepEqual(requests,['api/performance?hours=1']);
-  assert.equal(element('perfBackend').textContent,'Cython');
+  assert.equal(element('perfBackend').textContent,'Cython V2');
   assert.equal(element('perfCpu').textContent,'110 %');
   assert.equal(element('perfRam').textContent,'60 MiB');
   assert.equal(element('perfSystem').textContent,'40 % / 50 %');
@@ -61,6 +61,14 @@ const settle=()=>new Promise(setImmediate);
   assert.equal(element('perfRam').textContent,'0 MiB');
   assert.equal(element('perfPlan').textContent,'—');
   assert(element('perfStatus').className.includes('warn'));
+  response={...payload,backend:{name:'cython_v1',reason:'FALLBACK_cython_v2=NATIVE_ABI_MISMATCH'}};
+  await intervals[0]();await settle();
+  assert.equal(element('perfBackend').textContent,'Cython V1');
+  assert(element('perfBackend').className.includes('warn'));
+  assert(element('perfReason').textContent.includes('NATIVE_ABI_MISMATCH'));
+  response={...payload,backend:{name:'cython',reason:'NATIVE_VALIDATED'}};
+  await intervals[0]();await settle();
+  assert.equal(element('perfBackend').textContent,'Cython V1');
   response=payload;await intervals[0]();await settle();
   assert(element('perfStatus').className.includes('ok'));
   console.log('Performance WebUI: isolated startup, actual engine, CPU/RAM, duration, HTTP error, range, null, stale, recovery OK');

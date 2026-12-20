@@ -12,7 +12,7 @@ import inspect
 from pathlib import Path
 from typing import Callable
 
-from planner_backend_fingerprint import BACKEND_ABI, source_fingerprint
+from planner_backend_fingerprint import BACKEND_ABI, DENSE_BACKEND_ABI, source_fingerprint
 from planner_dispatch_service import optimize_energy_horizon
 
 
@@ -43,25 +43,38 @@ def _smoke_test(candidate, reference):
     return candidate(rows, **args) == reference(rows, **args)
 
 
+def _validate_native(importer, module_name, abi, python_solver):
+    """Return a callable or an explicit startup failure; never wrap dispatch."""
+    try:
+        native = importer(module_name)
+        if getattr(native, "BACKEND_ABI", None) != abi:
+            return None, "NATIVE_ABI_MISMATCH"
+        if getattr(native, "SOURCE_SHA256", None) != source_fingerprint(Path(__file__).resolve().parent):
+            return None, "NATIVE_SOURCE_MISMATCH"
+        candidate = native.optimize_energy_horizon
+        if inspect.signature(candidate) != inspect.signature(python_solver):
+            return None, "NATIVE_SIGNATURE_MISMATCH"
+        if not _smoke_test(candidate, python_solver):
+            return None, "NATIVE_SELF_TEST_MISMATCH"
+    except Exception as exc:
+        return None, f"NATIVE_UNAVAILABLE:{type(exc).__name__}"
+    return candidate, "NATIVE_VALIDATED"
+
+
 def select_optimizer(requested="auto", *, python_solver=optimize_energy_horizon,
                      importer=importlib.import_module) -> OptimizerBackend:
     if requested == "python":
         return OptimizerBackend(python_solver, "python", "FORCED_PYTHON")
-    if requested != "auto":
+    if requested not in ("auto", "cython_v1", "cython_v2"):
         return OptimizerBackend(python_solver, "python", "INVALID_BACKEND_OPTION")
-    try:
-        # Import discovery must not touch the live planner state.
-        native = importer("planner_dispatch_cython")
-        if getattr(native, "BACKEND_ABI", None) != BACKEND_ABI:
-            return OptimizerBackend(python_solver, "python", "NATIVE_ABI_MISMATCH")
-        if getattr(native, "SOURCE_SHA256", None) != source_fingerprint(Path(__file__).resolve().parent):
-            return OptimizerBackend(python_solver, "python", "NATIVE_SOURCE_MISMATCH")
-        candidate = native.optimize_energy_horizon
-        if inspect.signature(candidate) != inspect.signature(python_solver):
-            return OptimizerBackend(python_solver, "python", "NATIVE_SIGNATURE_MISMATCH")
-        if not _smoke_test(candidate, python_solver):
-            return OptimizerBackend(python_solver, "python", "NATIVE_SELF_TEST_MISMATCH")
-    except Exception as exc:
-        # No fallback inside actual dispatch; this handles only startup checks.
-        return OptimizerBackend(python_solver, "python", f"NATIVE_UNAVAILABLE:{type(exc).__name__}")
-    return OptimizerBackend(candidate, "cython", "NATIVE_VALIDATED")
+    choices = [("cython_v1", "planner_dispatch_cython", BACKEND_ABI)]
+    if requested in ("auto", "cython_v2"):
+        choices.insert(0, ("cython_v2", "planner_dispatch_cython_v2", DENSE_BACKEND_ABI))
+    failures = []
+    for name, module, abi in choices:
+        candidate, reason = _validate_native(importer, module, abi, python_solver)
+        if candidate is not None:
+            detail = "NATIVE_VALIDATED" if not failures else "FALLBACK_" + ";".join(failures)
+            return OptimizerBackend(candidate, name, detail)
+        failures.append(name + "=" + reason)
+    return OptimizerBackend(python_solver, "python", "FALLBACK_" + ";".join(failures))

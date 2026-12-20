@@ -15,7 +15,7 @@ from scheduler_service import update_latched_module_health, ppd_status_after_rce
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         self.t, self.cpu, self.rss, self.total, self.idle = 1000000, 0, 42, 100, 50
-        self.monitor = PerformanceMonitor({"name": "cython", "reason": "NATIVE_VALIDATED"},
+        self.monitor = PerformanceMonitor({"name": "cython_v2", "reason": "NATIVE_VALIDATED"},
             wall=lambda: self.t, monotonic=lambda: self.t, cpu=lambda: self.cpu,
             rss=lambda: self.rss, system_cpu=lambda: (self.total, self.idle), system_ram=lambda: 60)
 
@@ -25,7 +25,7 @@ class MonitorTests(unittest.TestCase):
         self.t += 5; self.cpu += 8; self.rss = 55; self.total += 400; self.idle += 300
         self.monitor.sample()
         result = self.monitor.snapshot()
-        self.assertEqual(result["backend"]["name"], "cython")
+        self.assertEqual(result["backend"]["name"], "cython_v2")
         self.assertEqual(result["latest"]["cpu_pct"], 160)
         self.assertEqual(result["latest"]["system_cpu_pct"], 25)
         self.assertEqual(result["latest"]["rss_mib"], 55)
@@ -99,7 +99,7 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(response.status, 200)
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
                     result = json.load(response)
-                    self.assertEqual(result["backend"]["name"], "cython")
+                    self.assertEqual(result["backend"]["name"], "cython_v2")
                     self.assertEqual(result["range_hours"], hours)
                     self.assertEqual(result["last_plan"]["duration_s"], 0.543)
                     self.assertIsNone(result["latest"]["cpu_pct"])

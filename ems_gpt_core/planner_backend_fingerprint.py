@@ -3,6 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 
 BACKEND_ABI = 1
+DENSE_BACKEND_ABI = 2
 SOURCES = ("planner_dispatch_service.py", "planner_soc_service.py",
            "planner_validation_service.py")
 
