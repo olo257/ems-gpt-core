@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abi": 2,
+  "source_sha256": "fc574f0f1cb1a9f10d4ddd1a676241f5d0107e22b03267bc21cbe1ce6b559db3",
+  "reference_commit": "f020591c6456ee0a622d0f683ef20385f7b7f3ee",
+  "files": {
+    "planner_dispatch_service.py": "6b508840681d92499ab95b9efee10748b935c9e418db084f0be9a884a38deff4",
+    "planner_soc_service.py": "e67087b1b8710853a58cd9a24d87b5002b2536121f54affbe48dfee92c2ad7c2",
+    "planner_validation_service.py": "0817c46deb8872c46cb5df9dd0c1e17aa7909d7178d3d8fcf9241e93d3b85a0c"
+  }
+}

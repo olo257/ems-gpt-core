@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - migration/cython-v2-20261220
+      - ci/cython-v2-preflight
   pull_request:
     paths:
       - 'ems_gpt_core/planner*'
@@ -16,9 +17,22 @@ on:
 permissions:
   contents: read
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check pinned sources and generated driver
+        run: PYTHONPATH=ems_gpt_core python ems_gpt_core/build/check_planner_cython_v2.py
+      - name: Test preflight and parity gate
+        run: PYTHONPATH=ems_gpt_core python -m unittest discover -s ems_gpt_core/tests -p 'test_cython_v2_*.py' -v
   compare:
+    needs: preflight
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -50,7 +64,7 @@ jobs:
         env:
           OFFSET: ${{ matrix.offset }}
         run: |
-          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/benchmark.py --offset "$OFFSET" --limit 18 --output "/results/arm64-$OFFSET.json"
+          docker run --rm -e PYTHONPATH=/app -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint python ems-gpt-v2-ci /repo/experimental/cython_v2/benchmark.py --offset "$OFFSET" --limit 18 --revision "$GITHUB_SHA" --output "/results/arm64-$OFFSET.json"
       - name: Actual fallback from unavailable V2 to V1
         if: matrix.offset == 0
         run: |
@@ -91,3 +105,21 @@ jobs:
           name: cython-v2-arm64-${{ matrix.offset }}
           path: results/
           if-no-files-found: warn
+  parity-gate:
+    if: always()
+    needs: [preflight, compare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all upstream jobs
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          COMPARE: ${{ needs.compare.result }}
+        run: test "$PREFLIGHT" = success && test "$COMPARE" = success
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cython-v2-arm64-*
+          path: parity-results
+      - name: Verify all benchmark partitions
+        run: python experimental/cython_v2/check_parity_report.py parity-results --revision "$GITHUB_SHA"
