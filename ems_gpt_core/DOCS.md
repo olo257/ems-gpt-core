@@ -1,6 +1,6 @@
 # EMS-GPT Core — dokumentacja produkcyjna
 
-Status: obowiązująca. Wersja wydania: **0.41.2**.
+Wersja kandydująca: **0.41.3**.
 
 Szczegółowe reguły planowania, bilansu i SOC definiuje
 [`PLANNER_CONTRACT.md`](PLANNER_CONTRACT.md). Historia zmian znajduje się w
@@ -44,16 +44,22 @@ Zmiana nie wpływa na decyzje planera/PPD ani sterowania.
 ### Silnik planera (od 0.41.0)
 
 Opcja dodatku `planner_optimizer_backend` domyślnie ma wartość `auto`.
-Natywny Cython jest wybierany po sprawdzeniu zgodności ABI, źródeł, sygnatury
-i wyniku małego testu startowego. Przy braku/niezgodności modułu używany
-jest referencyjny Python. Wymuszenie `python` w konfiguracji dodatku i restart
-pomija import biblioteki natywnej; ustawienia runtime nie nadpisują tej opcji.
-Log i diagnostyka próby planera pokazują nazwę silnika i powód wyboru.
-Fallback dotyczy wyboru przy starcie, nie ponawia faktycznych obliczeń po błędzie
-lub przekroczeniu limitu czasu i nie przechwytuje krytycznych sygnałów natywnych.
-Obraz ARM64 buduje rozszerzenie w osobnym etapie; runtime nie zawiera kompilatora.
-Nie zmienia to kontraktu planera ani schematu danych.
-Szczegóły testów: [ARM64](../experimental/cython/ARM64.md).
+Od 0.41.3 wybiera Cython V2 → Cython V1 → Python po sprawdzeniu importu,
+ABI, fingerprintu źródeł, sygnatury i zgodności małego testu startowego.
+`cython_v2` używa tej samej kolejności, `cython_v1` pomija V2, a `python`
+pomija obie biblioteki natywne. Zmiana opcji wymaga restartu dodatku;
+ustawienia runtime jej nie nadpisują. V2 używa gęstych tablic i kompaktowych
+16-bitowych poprzedników; normalizacja, odtwarzanie i kontrakt są zgodne z
+referencyjnym Pythonem. Nie zmieniono siatki SOC ani reguł ekonomicznych.
+
+Log, diagnostyka i API wydajności pokazują rzeczywisty silnik
+(`cython_v2`, `cython_v1`, `python`) i przyczynę wyboru. WebUI rozróżnia
+obie wersje i ostrzega o fallbacku. Fallback działa wyłącznie przy starcie,
+nie ponawia obliczeń po błędzie, nie połyka limitu czasu ani krytycznych
+sygnałów natywnych. Obraz ARM64 buduje oba rozszerzenia w osobnym etapie;
+runtime nie zawiera kompilatora. Brak zmian kontraktu, bazy i konfiguracji HA.
+Generowanie V2 wymaga jawnego przeglądu przy zmianie źródeł solvera.
+[Procedura migracji i testy](../experimental/cython_v2/MIGRATION.md).
 
 
 - `app.py` — kompozycja usług i cykl życia procesu;

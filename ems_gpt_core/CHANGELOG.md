@@ -1,3 +1,16 @@
+## 0.41.3 — Cython V2 (kandydat)
+
+- Gęsty, natywny kernel Cython V2 ogranicza alokacje i rozmiar poprzedników.
+  Zachowuje algorytm, reguły SOC, PPD, ekonomię i kontrakt executora.
+- Domyślna kolejność: V2 → V1 → Python, z weryfikacją startową; można
+  wymusić V1 lub Python bez zmiany bazy danych.
+- Kompilacja obu silników w obrazie ARM64; osobny etap kompilacji,
+  kontrolowany fingerprint źródeł i zgodność wrappera z kernelem.
+- WebUI i diagnostyka pokazują wersję silnika i przyczynę fallbacku.
+- Testy zgodności, anulowania, fallbacku, 108 scenariuszy ARM64,
+  1000 powtórzeń i regresja w końcowym obrazie dodatku.
+- Brak zmian schematu bazy, danych HA i konfiguracji użytkownika.
+
 ## 0.41.2 — naprawa uruchamiania monitoringu WebUI
 
 - Usunięto błąd automatycznego wstawiania średnika w JavaScript; monitor
