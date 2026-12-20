@@ -1,0 +1,61 @@
+name: Planner native ARM64 three-way experiment
+on:
+  push:
+    branches:
+      - experiment/native-optimizer-arm64-20261220
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 18, 36, 54, 72, 90]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native ARM64 host
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          mkdir results
+      - name: Compile three isolated research variants
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src python:3.13-alpine sh -euxc '
+            uname -m
+            test "$(uname -m)" = aarch64
+            python -V
+            apk add --no-cache build-base
+            pip install --no-cache-dir Cython==3.1.6 setuptools==80.9.0
+            (cd ems_gpt_core && python build/planner_cython.py --output .)
+            (cd experimental/native_compare &&
+             python generate_driver.py &&
+             python setup.py build_ext --inplace &&
+             gcc -shared -fPIC -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra native_kernel.c -o libems_dense.so)
+          '
+      - name: Validate edge cases and cancellation
+        if: matrix.offset == 0
+        run: |
+          set -o pipefail
+          docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src python:3.13-alpine python experimental/native_compare/validate.py | tee results/edge.log
+      - name: Compare eighteen independent policy scenarios
+        env:
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          set -o pipefail
+          docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src python:3.13-alpine python experimental/native_compare/benchmark.py --offset "$OFFSET" --limit 18 --output "results/arm64-$OFFSET.json" | tee "results/arm64-$OFFSET.log"
+      - name: Repeat 1000 solves per process
+        if: matrix.offset == 0
+        run: |
+          set -o pipefail
+          for variant in cython_v1 cython_v2 c_native; do
+            docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src python:3.13-alpine python experimental/native_compare/repeat.py "$variant" | tee "results/repeat-$variant.log"
+          done
+      - name: Retain benchmarks (no release or image publishing)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-arm64-${{ matrix.offset }}
+          path: results/
+          if-no-files-found: warn
