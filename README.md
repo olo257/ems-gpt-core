@@ -2,7 +2,7 @@
 
 Repozytorium dodatku Home Assistant EMS-GPT Core.
 
-Wersja kandydująca (gałąź migracji): **0.41.3**. Wydanie produkcyjne: 0.41.2.
+Wersja kodu: **0.41.3**.
 
 Dodaj adres repozytorium w sklepie dodatków Home Assistant:
 

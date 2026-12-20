@@ -1,4 +1,4 @@
-# Cython V2 — kandydat 0.41.3
+# Cython V2 — migracja 0.41.3
 
 ## Zakres
 
@@ -43,6 +43,24 @@ aktywnego V1 była cython, obecnie cython_v1; WebUI rozpoznaje obie nazwy.
 
 Wcześniejszy eksperyment: [ARM64, trzy warianty](https://github.com/olo257/ems-gpt-core/actions/runs/50570092592).
 Dane z eksperymentu nie zastępują ponownej walidacji obrazu produkcyjnego.
+
+## Wyniki walidacji obrazu wydania (20.12.2026)
+
+[Wszystkie sześć zadań CI ARM64](https://github.com/olo257/ems-gpt-core/actions/runs/50571045082)
+zakończyło się sukcesem. Commit kodu: `254d1fdd6ac20c6392e1b5acd4d0652368c38a3d`.
+
+| Metryka (108 scenariuszy) | V1 | V2 |
+|---|---:|---:|
+| Łączny CPU [s] | 45,27 | 6,76 |
+| Łączny wall time [s] | 45,27 | 6,76 |
+| Maksymalny RSS procesu [MiB] | 111,28 | 24,48 |
+| Identyczne wyniki i checkpointy | 108/108 | 108/108 |
+
+Regresja: 554 testy referencyjne, 554 z V2, 554 w obrazie bez Cythona
+(2 pominięte native-only); 800 porównań brzegowych z referencją, anulowanie
+i fallback. Po 1000 krótkich przebiegach V2 RSS wzrósł łącznie o 8 KiB
+(i pozostawał stabilny od 100. powtórzenia); V1 o 1508 KiB (stabilny po
+pierwszym przebiegu). Test nie jest 48-godzinnym testem całej aplikacji.
 
 ## Po akceptacji i wydaniu (nie wykonywać na etapie testów)
 
