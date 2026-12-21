@@ -2,12 +2,22 @@ name: Economic optimality research
 on:
   push:
     branches: ['benchmark/economic-optimality-v0.41.3']
-    paths: ['benchmarks/economic_optimality.py', '.github/workflows/economic-optimality-benchmark.yml']
+    paths: ['benchmarks/economic_*.py', 'benchmarks/test_economic_constraints.py', '.github/workflows/economic-optimality-benchmark.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install scipy==1.17.0
+      - run: python -m unittest discover -s benchmarks -p test_economic_constraints.py -v
   x86:
+    needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -20,23 +30,41 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install scipy==1.17.0
-      - run: python benchmarks/economic_optimality.py --offset ${{ matrix.offset }} --limit 36 --output results/x86-${{ matrix.offset }}.json
+      - run: python benchmarks/economic_followup.py --offset ${{ matrix.offset }} --limit 36 --joint --output results/x86-${{ matrix.offset }}.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: economic-x86-${{ matrix.offset }}
+          name: economic-followup-x86-${{ matrix.offset }}
           path: results/
   arm:
+    needs: tests
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - run: docker build --platform linux/arm64 -t ems-economic ./ems_gpt_core
       - run: |
           mkdir -p results
-          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint sh ems-economic -c 'pip install scipy==1.17.0 && python /repo/benchmarks/economic_optimality.py --backend cython_v2 --limit 24 --stride 24 --output /results/arm64.json'
+          docker run --rm -e PYTHONPATH=/app:/repo/benchmarks -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint sh ems-economic -ec 'pip install scipy==1.17.0 && python -c "from planner_backend_service import select_optimizer; x=select_optimizer(\"cython_v2\"); print(x.name, x.reason); assert x.name==\"cython_v2\"" && python /repo/benchmarks/economic_followup.py --backend cython_v2 --limit 24 --stride 24 --joint --output /results/arm64.json'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: economic-arm64
+          name: economic-followup-arm64
           path: results/
+  verify:
+    if: always()
+    needs: [x86, arm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: economic-followup-*
+          path: results
+          merge-multiple: true
+      - run: python benchmarks/economic_followup_verify.py results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: economic-followup-summary
+          path: results/summary.json
