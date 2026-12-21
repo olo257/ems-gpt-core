@@ -1,0 +1,42 @@
+name: Economic optimality research
+on:
+  push:
+    branches: ['benchmark/economic-optimality-v0.41.3']
+    paths: ['benchmarks/economic_optimality.py', '.github/workflows/economic-optimality-benchmark.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  x86:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 36, 72, 108, 144, 180, 216, 252, 288, 324, 360, 396, 432, 468, 504, 540]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install scipy==1.17.0
+      - run: python benchmarks/economic_optimality.py --offset ${{ matrix.offset }} --limit 36 --output results/x86-${{ matrix.offset }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: economic-x86-${{ matrix.offset }}
+          path: results/
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --platform linux/arm64 -t ems-economic ./ems_gpt_core
+      - run: |
+          mkdir -p results
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/results:/results" --entrypoint sh ems-economic -c 'pip install scipy==1.17.0 && python /repo/benchmarks/economic_optimality.py --backend cython_v2 --limit 24 --stride 24 --output /results/arm64.json'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: economic-arm64
+          path: results/
