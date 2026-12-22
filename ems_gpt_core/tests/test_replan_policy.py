@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 from dataclasses import fields
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from replan_policy_service import replan_reasons, inspect_replan_inputs, refresh_buy_observations
+from replan_policy_service import (replan_reasons, inspect_replan_inputs,
+                                   refresh_buy_observations, refresh_hp_observations)
 from scheduler_service import should_run_slot_replan, run_scheduler, SchedulerAdapters
 
 
@@ -72,6 +73,63 @@ class ReplanPolicyTests(unittest.TestCase):
         del rows[-2]
         self.assertFalse(any(x.endswith(("60M","120M")) for x in
             self.check(rows+[self.row(),self.row(15)])["reasons"]))
+
+    def test_hp_refresh_distinguishes_delayed_missing_partial_and_measured_zero(self):
+        class Cursor:
+            def __init__(self, samples):
+                self.samples = samples
+                self.args = None
+            def execute(self, query, args):
+                self.args = args
+            def fetchall(self):
+                return self.samples
+
+        rows = self.hp_history([.10]*4)+[self.row(),self.row(15)]
+        hp_rows = rows[:4]
+        for row in hp_rows:
+            row["actual_mode"] = "MISSING_OUTAGE"
+        # A first pass closes the outage before the delayed samples arrive.
+        refresh_hp_observations(Mock(fetchall=Mock(return_value=[])), rows,
+                                self.start, timedelta(minutes=15))
+        self.assertIsNone(hp_rows[-1]["actual_heating_consumed_kwh"])
+        self.assertFalse(any(x.endswith(("60M", "120M")) for x in
+                             self.check(rows)["reasons"]))
+        # These raw records arrive after the slots were first closed. Refresh
+        # must reconstruct the same complete HP history, as BUY #267 does.
+        late = []
+        for row in hp_rows:
+            for minute in range(15):
+                late.append({"slot_start": row["slot_start"],
+                             "captured_at": row["slot_start"]+timedelta(minutes=minute),
+                             "hp_heat_consumption_w": 1400.,
+                             "hp_cool_consumption_w": 0.})
+        cur = Cursor(late)
+        refresh_hp_observations(cur, rows, self.start, timedelta(minutes=15))
+        self.assertEqual(len(cur.args), 2)
+        self.assertTrue(all(r["actual_mode"] == "OBSERVED" for r in hp_rows))
+        report = self.check(rows)
+        self.assertIn("HP_LOAD_FORECAST_SHORTFALL_60M", report["reasons"])
+
+        # Eleven samples are partial (<80%); they remain unknown and break the
+        # cumulative interval instead of being interpreted as a zero-heat slot.
+        partial = [s for s in late if s["slot_start"] != hp_rows[-1]["slot_start"]
+                   or s["captured_at"] < hp_rows[-1]["slot_start"]+timedelta(minutes=11)]
+        cur = Cursor(partial)
+        refresh_hp_observations(cur, rows, self.start, timedelta(minutes=15))
+        self.assertIsNone(hp_rows[-1]["actual_heating_consumed_kwh"])
+        report = self.check(rows)
+        self.assertFalse(any(x.endswith(("60M", "120M")) for x in report["reasons"]))
+
+        # Full coverage with measured zeros is valid data and remains exactly
+        # zero, rather than becoming missing or creating a false shortfall.
+        zeros = [{**s, "hp_heat_consumption_w": 0., "hp_cool_consumption_w": 0.}
+                 for s in late]
+        cur = Cursor(zeros)
+        refresh_hp_observations(cur, rows, self.start, timedelta(minutes=15))
+        self.assertEqual(hp_rows[-1]["actual_heating_consumed_kwh"], 0.)
+        self.assertEqual(hp_rows[-1]["actual_cooling_consumed_kwh"], 0.)
+        report = self.check(rows)
+        self.assertFalse(any(x.endswith(("60M", "120M")) for x in report["reasons"]))
 
     def test_cumulative_hp_does_not_reuse_prepublication_history(self):
         rows = self.hp_history([.1]*8)+[self.row(),self.row(15)]

@@ -121,6 +121,51 @@ def refresh_buy_observations(cur, rows, start, step):
         row["soc_end_pct"] = soc[-1][1] if soc else None
 
 
+def refresh_hp_observations(cur, rows, start, step):
+    """Refresh the last two hours of HP slots from raw telemetry.
+
+    Slot materialization may have closed a row before delayed samples arrived,
+    and its SQL aggregates cannot tell a measured zero from an all-NULL channel.
+    Require 80% distinct minute samples reaching both ends of each slot. Unknown
+    or partial HP channels stay NULL so the cumulative policy fails closed.
+    """
+    earliest = start - timedelta(minutes=120)
+    candidates = {
+        row["slot_start"]: row for row in rows
+        if earliest <= row.get("slot_start", start) < start
+        and row.get("heat_pump_window") in (1, "1")
+        and row.get("plan_published")
+    }
+    if not candidates:
+        return
+    cur.execute("""SELECT slot_start,captured_at,hp_heat_consumption_w,hp_cool_consumption_w
+      FROM ems_gpt_telemetry_snapshots WHERE captured_at>=%s AND captured_at<%s
+      ORDER BY captured_at""", (min(candidates), max(candidates)+step))
+    readings = {slot: [] for slot in candidates}
+    for sample in cur.fetchall():
+        slot = sample["slot_start"]
+        if slot in readings and slot <= sample["captured_at"] < slot+step:
+            readings[slot].append(sample)
+    required = math.ceil(step.total_seconds()/60 * .8)
+    duration = step.total_seconds()/60
+    for slot, row in candidates.items():
+        samples = readings[slot]
+        for column, key in (("hp_heat_consumption_w", "actual_heating_consumed_kwh"),
+                            ("hp_cool_consumption_w", "actual_cooling_consumed_kwh")):
+            values = [(sample["captured_at"], valid_number(sample.get(column)))
+                      for sample in samples]
+            values = [(at, value) for at, value in values if value is not None]
+            minute_values = {int((at-slot).total_seconds()//60): value for at, value in values}
+            minutes = sorted(minute_values)
+            reliable = (len(minutes) >= required and minutes[0] <= 2
+                        and minutes[-1] >= duration-3)
+            row[key] = (sum(minute_values.values()) / len(minute_values)
+                        * duration / 60 / 1000 if reliable else None)
+        if (row.get("actual_heating_consumed_kwh") is not None
+                and row.get("actual_cooling_consumed_kwh") is not None):
+            row["actual_mode"] = "OBSERVED"
+
+
 def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: datetime | None,
                    rows: list[dict], sample: dict | None, forecast_changes: list[dict],
                    heating_counts: list[dict], options: dict,
@@ -283,6 +328,7 @@ def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
             schedule = hp_schedule_details(cur.fetchone() or {})
             profile_changed = schedule.get("profile_key") != profile.key()
         refresh_buy_observations(cur, rows, start, step)
+        refresh_hp_observations(cur, rows, start, step)
         # Publication may finish across a BUY boundary. Only a plan whose
         # input horizon began after the boundary has read post-BUY SOC.
         buy_accounted_through = None
