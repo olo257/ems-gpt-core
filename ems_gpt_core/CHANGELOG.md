@@ -1,3 +1,18 @@
+## 0.41.4 — kumulacja odchyleń ogrzewania HP
+
+- Replan może uwzględnić skumulowany niedobór energii HP w kompletnych,
+  kolejnych oknach 60 i 120 minut po publikacji planu. Braki i niepełne
+  pomiary nie są liczone jako zero.
+- Zachowano pełną kontrolę wykonania BUY z poprawki #267: opóźniona
+  telemetria, ponowny odczyt danych i ochrona przed ponownym zakupem po replanie.
+- Dodano regresje progów 60/120 min, ciągłości danych, SOC, zmian rynku
+  oraz równoczesnych shortfall HP i BUY.
+- Dwudniowy replay 24/7 HP, bateria 15 kWh / 5 kW, krok SOC 0,1 p.p.:
+  koszt i końcowy SOC nie zmieniły się w badanej serii; dodatkowe replany
+  wykryły utrzymujące się odchylenia HP. To wynik replayu, nie gwarancja
+  oszczędności w innych warunkach.
+- Bez zmian schematu bazy, fingerprintu planera i konfiguracji Home Assistant.
+
 ## 0.41.3 — Cython V2
 
 - Gęsty, natywny kernel Cython V2 ogranicza alokacje i rozmiar poprzedników.
