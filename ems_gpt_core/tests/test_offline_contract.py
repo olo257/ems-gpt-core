@@ -615,7 +615,8 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_dhw_energy_cannot_mark_space_heating_as_running(self):
         materialization = MODULE_SOURCES["materialization_service.py"]
-        self.assertIn('"HP_HEAT_DHW": round(hp_heat_cons + hp_cool_cons, 6)', materialization)
+        self.assertIn('"HP_HEAT_DHW": (round(hp_heat_cons + hp_cool_cons, 6)', materialization)
+        self.assertIn('if hp_heat_cons is not None and hp_cool_cons is not None else None', materialization)
         self.assertNotIn('"HP_HEAT_DHW": round(hp_heat_cons + dhw_energy, 6)', materialization)
 
     def test_hp_planning_is_independent_from_ppd_and_execution_overrides(self):

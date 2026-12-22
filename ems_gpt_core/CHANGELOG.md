@@ -1,3 +1,16 @@
+## 0.41.5 — kompletność telemetrii HP
+
+- Brakujące i zbyt rzadkie próbki HP pozostają nieznane, a zmierzony odczyt
+  zerowy pozostaje zerem.
+- Przed oceną okien HP 60/120 min replan odczytuje ponownie surowe próbki z
+  ostatnich 120 minut, również po wcześniejszym zamknięciu slotu.
+- Dodano testy braków, opóźnień, częściowego pokrycia, rzeczywistego zera i
+  współdziałania z odzyskiwaniem BUY #267.
+- Replay HP 24/7, bateria 15 kWh / 5 kW: wykryto trigger 120-minutowy po
+  odzyskaniu opóźnionych próbek; koszt i SOC w badanym przebiegu pozostały
+  bez zmian.
+- Bez zmian schematu bazy, fingerprintu planera i konfiguracji Home Assistant.
+
 ## 0.41.4 — kumulacja odchyleń ogrzewania HP
 
 - Replan może uwzględnić skumulowany niedobór energii HP w kompletnych,

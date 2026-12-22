@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -22,6 +23,27 @@ def normalize_hp_mode_energy(consumed_kwh: float, generated_kwh: float,
     generated = max(0.0, float(generated_kwh or 0.0))
     active = generated > 0.001 or consumed >= activity_threshold_kwh
     return (consumed, generated) if active else (0.0, 0.0)
+
+
+def materialize_hp_channel_energy(mean_power_w: float | None, present_samples: int,
+                                  total_samples: int, required_samples: int,
+                                  slot_minutes: int = 15) -> float | None:
+    """Return measured HP energy only when the channel has enough evidence.
+
+    A numeric zero is evidence when it was actually sampled. SQL AVG returns
+    NULL when every value is missing; converting that NULL to zero makes an
+    outage look like a correctly observed idle channel.
+    """
+    if (mean_power_w is None or total_samples < required_samples
+            or present_samples < required_samples):
+        return None
+    try:
+        power = float(mean_power_w)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(power) or power < 0:
+        return None
+    return power * (slot_minutes / 60.0) / 1000.0
 
 
 @dataclass(frozen=True)
@@ -57,6 +79,11 @@ def build_materializations(a: MaterializationAdapters):
                   AVG(hp_heat_consumption_w) hp_heat_cons,AVG(hp_heat_production_w) hp_heat_prod,
                   AVG(hp_dhw_production_w) hp_dhw_prod,AVG(hp_cool_consumption_w) hp_cool_cons,
                   AVG(hp_cool_production_w) hp_cool_prod,AVG(outside_temperature_c) outside_temp,
+                  COUNT(hp_heat_consumption_w) hp_heat_cons_samples,
+                  COUNT(hp_heat_production_w) hp_heat_prod_samples,
+                  COUNT(hp_dhw_production_w) hp_dhw_prod_samples,
+                  COUNT(hp_cool_consumption_w) hp_cool_cons_samples,
+                  COUNT(hp_cool_production_w) hp_cool_prod_samples,
                   SUBSTRING_INDEX(GROUP_CONCAT(hp_operations_counter ORDER BY captured_at DESC),',',1) hp_ops,
                   SUBSTRING_INDEX(GROUP_CONCAT(hp_operations_hours ORDER BY captured_at DESC),',',1) hp_hours,
                   SUBSTRING_INDEX(GROUP_CONCAT(soc_pct ORDER BY captured_at ASC),',',1) soc_start,
@@ -91,21 +118,37 @@ def build_materializations(a: MaterializationAdapters):
                 ev_energy=float(m["ev_power"] or 0)*.25/1000
                 dhw_energy=float(m["dhw_power"] or 0)*.25/1000
                 hp_mode_threshold=max(0.001, float(OPTIONS.get("hp_mode_min_energy_kwh", 0.02)))
-                hp_heat_cons,hp_heat_prod=normalize_hp_mode_energy(
-                    float(m["hp_heat_cons"] or 0)*.25/1000,
-                    float(m["hp_heat_prod"] or 0)*.25/1000,
-                    hp_mode_threshold)
-                dhw_energy,hp_dhw_prod=normalize_hp_mode_energy(
-                    dhw_energy,float(m["hp_dhw_prod"] or 0)*.25/1000,
-                    hp_mode_threshold)
-                hp_cool_cons,hp_cool_prod=normalize_hp_mode_energy(
-                    float(m["hp_cool_cons"] or 0)*.25/1000,
-                    float(m["hp_cool_prod"] or 0)*.25/1000,
-                    hp_mode_threshold)
-                hp_total_cons=hp_heat_cons+dhw_energy+hp_cool_cons
-                hp_total_prod=hp_heat_prod+hp_dhw_prod+hp_cool_prod
-                hp_cop=hp_total_prod/hp_total_cons if hp_total_cons>.001 else None
-                hp_mode="HEATING" if hp_heat_prod>.001 else "DHW" if hp_dhw_prod>.001 else "COOLING" if hp_cool_prod>.001 else "IDLE"
+                required_hp_samples=max(1, int(15 * float(OPTIONS.get(
+                    "telemetry_learning_coverage_pct", 80.0)) / 100.0 + 0.999))
+                hp_heat_cons=materialize_hp_channel_energy(
+                    m["hp_heat_cons"],int(m["hp_heat_cons_samples"] or 0),samples,required_hp_samples)
+                hp_heat_prod=materialize_hp_channel_energy(
+                    m["hp_heat_prod"],int(m["hp_heat_prod_samples"] or 0),samples,required_hp_samples)
+                hp_dhw_prod=materialize_hp_channel_energy(
+                    m["hp_dhw_prod"],int(m["hp_dhw_prod_samples"] or 0),samples,required_hp_samples)
+                hp_cool_cons=materialize_hp_channel_energy(
+                    m["hp_cool_cons"],int(m["hp_cool_cons_samples"] or 0),samples,required_hp_samples)
+                hp_cool_prod=materialize_hp_channel_energy(
+                    m["hp_cool_prod"],int(m["hp_cool_prod_samples"] or 0),samples,required_hp_samples)
+                if hp_heat_cons is not None and hp_heat_prod is not None:
+                    hp_heat_cons,hp_heat_prod=normalize_hp_mode_energy(
+                        hp_heat_cons,hp_heat_prod,hp_mode_threshold)
+                if hp_dhw_prod is not None:
+                    dhw_energy,hp_dhw_prod=normalize_hp_mode_energy(
+                        dhw_energy,hp_dhw_prod,hp_mode_threshold)
+                if hp_cool_cons is not None and hp_cool_prod is not None:
+                    hp_cool_cons,hp_cool_prod=normalize_hp_mode_energy(
+                        hp_cool_cons,hp_cool_prod,hp_mode_threshold)
+                hp_consumption=(hp_heat_cons,dhw_energy,hp_cool_cons)
+                hp_production=(hp_heat_prod,hp_dhw_prod,hp_cool_prod)
+                hp_total_cons=(sum(hp_consumption) if all(v is not None for v in hp_consumption) else None)
+                hp_total_prod=(sum(hp_production) if all(v is not None for v in hp_production) else None)
+                hp_cop=(hp_total_prod/hp_total_cons if hp_total_prod is not None
+                        and hp_total_cons is not None and hp_total_cons>.001 else None)
+                hp_mode=("HEATING" if hp_heat_prod is not None and hp_heat_prod>.001 else
+                         "DHW" if hp_dhw_prod is not None and hp_dhw_prod>.001 else
+                         "COOLING" if hp_cool_prod is not None and hp_cool_prod>.001 else
+                         "IDLE" if all(v is not None for v in hp_production) else "UNKNOWN")
                 grid_export=round(max(0,-grid),6)
                 # BATTERY_IMPORT is grid-to-battery energy, not every positive
                 # battery charge.  PV charging must remain ordinary AUTO
@@ -147,10 +190,17 @@ def build_materializations(a: MaterializationAdapters):
                    round(pv1,6),round(pv2,6),m["hp_outlet"],m["hp_inlet"],m["hp_freq"],m["hp_current"],m["hp_flow"],
                    (float(m["hp_outlet"])-float(m["hp_inlet"])) if m["hp_outlet"] is not None and m["hp_inlet"] is not None else None,
                    1 if float(m["hp_freq"] or 0)>0 else 0,
-                   m["outside_temp"],round(hp_heat_cons,6),round(hp_heat_prod,6),hp_heat_prod/hp_heat_cons if hp_heat_cons>.001 else None,
-                   round(dhw_energy,6),round(hp_dhw_prod,6),hp_dhw_prod/dhw_energy if dhw_energy>.001 else None,
-                   round(hp_cool_cons,6),round(hp_cool_prod,6),hp_cool_prod/hp_cool_cons if hp_cool_cons>.001 else None,
-                   round(hp_total_cons,6),round(hp_total_prod,6),hp_cop,hp_mode,
+                   m["outside_temp"],round(hp_heat_cons,6) if hp_heat_cons is not None else None,
+                   round(hp_heat_prod,6) if hp_heat_prod is not None else None,
+                   hp_heat_prod/hp_heat_cons if hp_heat_prod is not None and hp_heat_cons is not None and hp_heat_cons>.001 else None,
+                   round(dhw_energy,6) if hp_dhw_prod is not None else None,
+                   round(hp_dhw_prod,6) if hp_dhw_prod is not None else None,
+                   hp_dhw_prod/dhw_energy if hp_dhw_prod is not None and dhw_energy>.001 else None,
+                   round(hp_cool_cons,6) if hp_cool_cons is not None else None,
+                   round(hp_cool_prod,6) if hp_cool_prod is not None else None,
+                   hp_cool_prod/hp_cool_cons if hp_cool_prod is not None and hp_cool_cons is not None and hp_cool_cons>.001 else None,
+                   round(hp_total_cons,6) if hp_total_cons is not None else None,
+                   round(hp_total_prod,6) if hp_total_prod is not None else None,hp_cop,hp_mode,
                    float(m["hp_ops"]) if m["hp_ops"] not in (None,"") else None,
                    float(m["hp_hours"]) if m["hp_hours"] not in (None,"") else None,
                    "OBSERVED",f"CORE_TELEMETRY_{samples}_SAMPLES",None,row["slot_start"]))
@@ -190,7 +240,8 @@ def build_materializations(a: MaterializationAdapters):
                         # HP_HEAT_DHW represents space conditioning. DHW energy is
                         # tracked separately and must not create a false
                         # external/manual heating state.
-                        "HP_HEAT_DHW": round(hp_heat_cons + hp_cool_cons, 6),
+                        "HP_HEAT_DHW": (round(hp_heat_cons + hp_cool_cons, 6)
+                                        if hp_heat_cons is not None and hp_cool_cons is not None else None),
                     }
                     cur.execute("""SELECT d.process_name,d.eligible,d.decision,o.requested_state,
                       o.override_id,o.requested_by,o.reason override_reason,o.valid_until override_valid_until
