@@ -186,6 +186,45 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         if actual_hp - planned_hp >= .15 and actual_hp > planned_hp * 1.25:
             reasons.append("HP_LOAD_FORECAST_SHORTFALL")
 
+    # Only complete, contiguous, newly observed slots after publication count.
+    # Net error lets overestimates offset defrost-related underestimates.
+    hp_windows = {}
+    publication = last_published_at.replace(tzinfo=None) if last_published_at else None
+    for minutes, minimum, fraction in ((60, .30, .15), (120, .50, .10)):
+        count = minutes // int(step.total_seconds() / 60)
+        if count < 1 or count * step != timedelta(minutes=minutes):
+            continue
+        planned_values, actual_values = [], []
+        for offset in range(1, count + 1):
+            slot = start - offset * step
+            row = by_time.get(slot)
+            if (publication is None or slot < publication or not row
+                    or row.get("actual_mode") != "OBSERVED"
+                    or row.get("heat_pump_window") not in (1, "1")
+                    or not row.get("plan_published")):
+                break
+            values = [row.get(k) for k in ("forecast_heat_pump_load_kwh",
+                      "actual_heating_consumed_kwh", "actual_cooling_consumed_kwh")]
+            try:
+                # A missing component is not assumed to be zero.
+                planned, heating, cooling = map(float, values)
+            except (TypeError, ValueError, OverflowError):
+                break
+            if not all(math.isfinite(v) and v >= 0 for v in (planned, heating, cooling)):
+                break
+            planned_values.append(planned)
+            actual_values.append(heating + cooling)
+        planned, actual = math.fsum(planned_values), math.fsum(actual_values)
+        gap = actual - planned
+        complete = len(planned_values) == count
+        triggered = complete and gap + 1e-9 >= minimum and gap > planned * fraction + 1e-9
+        hp_windows[str(minutes)] = {"valid_slots": len(planned_values), "required_slots": count,
+                                   "planned_kwh": planned, "actual_kwh": actual,
+                                   "shortfall_kwh": gap, "triggered": triggered}
+        if triggered:
+            reasons.append(f"HP_LOAD_FORECAST_SHORTFALL_{minutes}M")
+
+
     # Absolute slot differences retain changes in timing that totals would hide.
     changes = {}
     for key in ("load", "pv"):
