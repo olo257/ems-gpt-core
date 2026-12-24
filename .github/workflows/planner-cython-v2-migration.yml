@@ -5,18 +5,26 @@ on:
       - migration/cython-v2-20261220
       - ci/cython-v2-preflight
   pull_request:
-    paths:
-      - 'ems_gpt_core/planner*'
-      - 'ems_gpt_core/build/**'
-      - 'ems_gpt_core/tests/**'
-      - 'ems_gpt_core/Dockerfile'
-      - 'ems_gpt_core/webui.html'
-      - 'experimental/cython_v2/**'
-      - '.github/workflows/planner-cython-v2-migration.yml'
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  classify-changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.classify.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changes against PR base
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python ems_gpt_core/build/classify_cython_v2_changes.py classify "$EVENT" "$BASE"
   preflight:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +38,8 @@ jobs:
       - name: Test preflight and parity gate
         run: PYTHONPATH=ems_gpt_core python -m unittest discover -s ems_gpt_core/tests -p 'test_cython_v2_*.py' -v
   compare:
-    needs: preflight
+    needs: [classify-changes, preflight]
+    if: needs.classify-changes.outputs.required == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
@@ -107,19 +116,23 @@ jobs:
           if-no-files-found: warn
   parity-gate:
     if: always()
-    needs: [preflight, compare]
+    needs: [classify-changes, preflight, compare]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require all upstream jobs
+      - uses: actions/checkout@v4
+      - name: Require successful classification, preflight and appropriate matrix result
         env:
+          CLASSIFY: ${{ needs.classify-changes.result }}
+          REQUIRED: ${{ needs.classify-changes.outputs.required }}
           PREFLIGHT: ${{ needs.preflight.result }}
           COMPARE: ${{ needs.compare.result }}
-        run: test "$PREFLIGHT" = success && test "$COMPARE" = success
-      - uses: actions/checkout@v4
+        run: python ems_gpt_core/build/classify_cython_v2_changes.py gate "$CLASSIFY" "$REQUIRED" "$PREFLIGHT" "$COMPARE"
       - uses: actions/download-artifact@v4
+        if: needs.classify-changes.outputs.required == 'true'
         with:
           pattern: cython-v2-arm64-*
           path: parity-results
       - name: Verify all benchmark partitions
+        if: needs.classify-changes.outputs.required == 'true'
         run: python experimental/cython_v2/check_parity_report.py parity-results --revision "$GITHUB_SHA"
