@@ -1,3 +1,12 @@
+## 0.41.6 — kontrakt interwału prognozy HP
+
+- Jawne stałe dla kwadransa 15 min i progu aktywności 0,02 kWh; bez zmiany
+  semantyki 7/14/28 dni ani logiki planowania.
+- Testy kontraktowe progów dokładnych, wag, braków, zera i scenariusza 24/7
+  z baterią 15 kWh / 5 kW.
+- Prognoza HP w aplikacji badawczej dostarcza 192 sloty kwartalne, zgodne
+  z interwałem planera Core.
+
 ## 0.41.5 — kompletność telemetrii HP
 
 - Brakujące i zbyt rzadkie próbki HP pozostają nieznane, a zmierzony odczyt

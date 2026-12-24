@@ -9,6 +9,11 @@ from typing import Callable
 from planner_validation_service import strict_database_bool
 
 
+HP_SLOT_MINUTES = 15
+HP_SLOT_HOURS = HP_SLOT_MINUTES / 60.0
+HP_ACTIVE_SLOT_THRESHOLD_KWH = 0.02
+
+
 def historical_hp_power_kw(heating_rows: list[dict], planning_day,
                            weights_pct: dict[int, float], fallback_kw: float) -> dict:
     """Forecast electric heating power from active historical HP slots."""
@@ -22,8 +27,8 @@ def historical_hp_power_kw(heating_rows: list[dict], planning_day,
                 day = datetime.strptime(day[:10], "%Y-%m-%d").date()
             age = (planning_day - day).days if day is not None else 0
             energy = row.get("actual_heating_consumed_kwh")
-            if 1 <= age <= horizon and energy is not None and float(energy) > 0.02:
-                values.append(float(energy) * 4.0)
+            if 1 <= age <= horizon and energy is not None and float(energy) > HP_ACTIVE_SLOT_THRESHOLD_KWH:
+                values.append(float(energy) / HP_SLOT_HOURS)
         samples[horizon] = len(values)
         means[horizon] = sum(values) / len(values) if values else None
     available_weight = sum(
