@@ -360,7 +360,8 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIn("cooling_production_end_time", materializations)
         self.assertIn("TIME(slot_start)", materializations)
         self.assertIn("MODIFY COLUMN {column} TIME NULL", schema)
-        self.assertIn("sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_chlodzenie_pobrana", APP_SOURCE)
+        self.assertIn("hp_cool_energy_consumed", MODULE_SOURCES["entity_mapping_service.py"])
+        self.assertIn("load_entity_mapping(", APP_SOURCE)
         self.assertIn("AVG(COALESCE(actual_dhw_consumed_kwh,0)) mean_dhw_kwh", MODULE_SOURCES["planner_hp_service.py"])
         self.assertIn("historical_dhw_kwh", MODULE_SOURCES["planner_service.py"])
 
@@ -572,7 +573,7 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIn('"missing_safe_script_mappings": missing', SOURCE)
 
     def test_circulation_is_outside_application_control_and_panel(self):
-        self.assertNotIn("switch.sm_lite_1616r_2_pompa_cyrkulacyjna", SOURCE)
+        self.assertNotRegex(SOURCE, r"switch\.[a-z0-9_]*cyrkul[a-z0-9_]*")
         process_contract = SOURCE[SOURCE.index("PROCESS_NAMES ="):SOURCE.index("OVERRIDE_STATES =")]
         self.assertNotIn("MANUAL_CIRCULATION", process_contract)
         self.assertIn("/api/process-status", SOURCE)
@@ -588,10 +589,12 @@ class OfflineContractTests(unittest.TestCase):
         self.assertIn("discharge_positive", CONFIG)
 
     def test_no_runtime_dependency_on_v3_measurement_helpers(self):
-        entities = SOURCE[SOURCE.index("ENTITIES = {"):SOURCE.index("PV_FORECAST_ENTITIES")]
-        self.assertNotIn("sensor.ems_gpt_rce_pse_current", entities)
-        self.assertNotIn("sensor.ems_gpt_moc_ladowania_baterii_dokladna", entities)
-        self.assertNotIn("sensor.ems_gpt_moc_rozladowania_baterii_dokladna", entities)
+        from entity_mapping_service import ENTITY_KEYS
+        self.assertTrue({"battery_direct", "grid", "soc"} <= ENTITY_KEYS)
+        mapping = MODULE_SOURCES["entity_mapping_service.py"]
+        # Telemetry and PV sources must not use hard-coded HA entity identifiers.
+        for source in (APP_SOURCE, mapping):
+            self.assertNotRegex(source, r"\b(?:sensor|binary_sensor|switch|light)\.[a-z0-9_]+")
         self.assertIn('"source": "EMS_GPT_SLOTS"', SOURCE)
         self.assertNotIn('battery_source = "LEGACY_HELPERS"', SOURCE)
 
@@ -742,7 +745,8 @@ class OfflineContractTests(unittest.TestCase):
         materialization = MODULE_SOURCES["materialization_service.py"]
         telemetry = MODULE_SOURCES["telemetry_service.py"]
         schema = MODULE_SOURCES["schema_service.py"]
-        self.assertIn('"pv_cwu_state": "light.sm_pro_3248d_1_grzalka_cwu"', SOURCE)
+        self.assertIn("pv_cwu_state", MODULE_SOURCES["entity_mapping_service.py"])
+        self.assertIn('states.get("pv_cwu_state")', telemetry)
         self.assertIn("pv_cwu_on TINYINT NULL", schema)
         self.assertIn("pv_cwu_on", telemetry)
         self.assertIn("MAX(pv_cwu_on) pv_cwu_on", materialization)
@@ -778,7 +782,8 @@ class OfflineContractTests(unittest.TestCase):
         self.assertNotIn('effective_floor=max(reserve,tou_floor)', planner)
 
     def test_outside_temperature_contract(self):
-        self.assertIn('"outside_temperature": OPTIONS["garden_temperature_entity"]', SOURCE)
+        self.assertIn('OPTIONS["garden_temperature_entity"]', APP_SOURCE)
+        self.assertIn('result["outside_temperature"] = _entity(garden_entity)', MODULE_SOURCES["entity_mapping_service.py"])
         self.assertIn("garden_temperature_entity", CONFIG)
 
     def test_missing_optional_sensor_is_safe(self):

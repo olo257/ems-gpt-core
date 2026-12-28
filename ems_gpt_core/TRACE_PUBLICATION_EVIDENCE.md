@@ -39,3 +39,16 @@ It does not prove that all downstream rounded SQL fields equal the solver
 result, does not capture separate finalized PPD flows or actual meter
 measurements, and does not prove optimality or savings. Those require subsequent
 independent evidence. Existing schema-v1 consumers may ignore the two fields.
+
+## Committed flow projection (0.41.8)
+After successful commit and a unique selected optimizer link, a separate read
+of ems_gpt_slots selects only published, accepted rows for the same run ID,
+ordered by slot_start_utc (maximum 288, with 289 as overflow sentinel).
+Seven fields are recorded: start and end SOC; BUY, SELL, internal charge,
+internal discharge and PV-to-battery energy. The SHA-256 binds run ID, selected
+optimizer digest and the actual database projection. This is not a copy of
+inferred stage rows. Superseded/partial/failed read is explicitly unavailable;
+the already committed plan is not changed. The HP reader checks the horizon
+and rounding to 2 SOC decimals and 6 energy decimals independently.
+The planner diagnostics UI shows capture, not independent correctness.
+No PPD allocation, realized cost, whole-plan equality or optimality claimed.

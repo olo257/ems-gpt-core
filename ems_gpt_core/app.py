@@ -19,6 +19,7 @@ from config_service import CONFIG_SETTINGS, OPERATIONAL_SETTINGS, load_options
 from database_service import build_database
 from database_audit_service import audit_slot_columns, audit_v3_tables, catalog_database_tables
 from diagnostics_service import generate_diagnostic_report as run_diagnostics_service
+from entity_mapping_service import load_entity_mapping
 from executor_service import ExecutorAdapters, build_executor
 from ha_gateway_service import HomeAssistantAdapters, build_home_assistant_gateway
 from ingestion_service import IngestionAdapters, build_ingestion
@@ -37,7 +38,7 @@ from telemetry_service import TelemetryAdapters, build_telemetry
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.7"
+APP_VERSION = "0.41.8"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -49,6 +50,9 @@ LOG = logging.getLogger("ems-gpt-core")
 
 
 OPTIONS = load_options(OPTIONS_PATH, RUNTIME_SETTINGS_PATH)
+ENTITIES, PV_FORECAST_ENTITIES = load_entity_mapping(
+    Path("/media/ems-gpt-core/entity-map.json"), OPTIONS["garden_temperature_entity"]
+)
 TZ = ZoneInfo(OPTIONS["timezone"])
 _RUNTIME = build_runtime(APP_NAME, APP_VERSION, LOG)
 LOCK = _RUNTIME.lock
@@ -117,45 +121,6 @@ def publish_current_prices(current_slot) -> dict:
         db, current_slot, ha_service_response, ha_state)
 
 
-ENTITIES = {
-    "soc": "sensor.inverter_battery",
-    "pv": "sensor.inverter_pv_power",
-    "pv1": "sensor.inverter_pv1_power",
-    "pv2": "sensor.inverter_pv2_power",
-    "load": "sensor.inverter_load_power",
-    "grid": "sensor.inverter_grid_power",
-    "dhw": "sensor.panasonic_heat_pump_main_dhw_temp",
-    "battery_direct": "sensor.inverter_battery_power",
-    "ev_power": "sensor.sonoff_1002270ef4_power",
-    "dhw_power": "sensor.panasonic_heat_pump_main_dhw_power_consumption",
-    "pv_cwu_state": "light.sm_pro_3248d_1_grzalka_cwu",
-    "hp_outlet": "sensor.panasonic_heat_pump_main_main_outlet_temp",
-    "hp_inlet": "sensor.panasonic_heat_pump_main_main_inlet_temp",
-    "hp_compressor_freq": "sensor.panasonic_heat_pump_main_compressor_freq",
-    "hp_compressor_current": "sensor.panasonic_heat_pump_main_compressor_current",
-    "hp_flow": "sensor.panasonic_heat_pump_main_pump_flow",
-    "outside_temperature": OPTIONS["garden_temperature_entity"],
-    "hp_heat_consumption": "sensor.panasonic_heat_pump_main_heat_power_consumption",
-    "hp_heat_production": "sensor.panasonic_heat_pump_main_heat_power_production",
-    "hp_dhw_production": "sensor.panasonic_heat_pump_main_dhw_power_production",
-    "hp_cool_consumption": "sensor.panasonic_heat_pump_main_cool_power_consumption",
-    "hp_cool_production": "sensor.panasonic_heat_pump_main_cool_power_production",
-    # HA keeps these daily meters (and their Recorder history) independently.
-    # They are retained as the reconciliation/backfill contract for all HP modes.
-    "hp_heat_energy_consumed": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_ogrzewanie_pobrana",
-    "hp_heat_energy_generated": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_ogrzewanie_wytworzona",
-    "hp_dhw_energy_consumed": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_cwu_pobrana",
-    "hp_dhw_energy_generated": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_cwu_wytworzona",
-    "hp_cool_energy_consumed": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_chlodzenie_pobrana",
-    "hp_cool_energy_generated": "sensor.kotlownia_aquarea_heatpump_ems_gpt_energia_chlodzenie_wytworzona",
-    "hp_operations_counter": "sensor.panasonic_heat_pump_main_operations_counter",
-    "hp_operations_hours": "sensor.panasonic_heat_pump_main_operations_hours",
-}
-
-PV_FORECAST_ENTITIES = {
-    "today": ("sensor.open_meteo_pv1_e_energy_production_today_remaining", "sensor.open_meteo_pv2_w_energy_production_today_remaining"),
-    "tomorrow": ("sensor.open_meteo_pv1_e_energy_production_tomorrow", "sensor.open_meteo_pv2_w_energy_production_tomorrow"),
-}
 
 
 _TELEMETRY = build_telemetry(TelemetryAdapters(

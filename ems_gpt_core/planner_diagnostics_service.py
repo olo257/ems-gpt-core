@@ -24,6 +24,7 @@ class PlannerTrace:
         # from different alternatives. Released as soon as publication is linked.
         self._optimizer_objects = []
         self._publication = None
+        self._published_rows = None
 
     def add(self, stage, status, **evidence):
         self.entries.append(dict(sequence=len(self.entries) + 1, stage=stage,
@@ -129,6 +130,38 @@ class PlannerTrace:
         finally:
             self._optimizer_objects.clear()
 
+    def record_published_rows(self, db, run_id):
+        """Read committed rows, not stage rows or inferred SQL values.
+
+        This is a separate best-effort SELECT after commit. A superseded or
+        partial result cannot be presented as complete. No PPD/actuals included.
+        """
+        marker = self._publication or {}
+        base = dict(contract="PUBLISHED_FLOW_ROWS_V1", status="UNAVAILABLE")
+        self._published_rows = base
+        if marker.get("status") != "LINKED" or marker.get("run_id") != run_id:
+            base["reason"] = "SELECTED_RESULT_UNBOUND"
+            return
+        try:
+            with db() as conn, conn.cursor() as cur:
+                cur.execute("""SELECT slot_start_utc,soc_start_plan_pct,soc_end_plan_pct,
+                    planned_buy_kwh,planned_sell_kwh,planned_battery_charge_kwh,
+                    planned_battery_discharge_kwh,planned_pv_to_bat_kwh
+                    FROM ems_gpt_slots WHERE plan_run_id=%s AND plan_published=1
+                    AND plan_validation_status='ACCEPTED'
+                    ORDER BY slot_start_utc LIMIT 289""", (run_id,))
+                rows = cur.fetchall()
+            if len(rows) != marker["published_slots"] or not 1 <= len(rows) <= 288:
+                base["reason"] = "COMMITTED_ROW_COUNT_MISMATCH"
+                return
+            normalized = json.loads(encode_evidence(rows))
+            evidence = dict(run_id=run_id, optimizer_sha256=marker["optimizer_sha256"],
+                            rows=normalized)
+            self._published_rows = dict(base, status="AVAILABLE", **evidence,
+                rows_sha256=sha256(canonical_evidence(evidence)).hexdigest())
+        except Exception:
+            base["reason"] = "COMMITTED_ROW_READ_UNAVAILABLE"
+
     def payload(self, attempt, status, result=None, error=None):
         seen = {e['stage'] for e in self.entries if e['status'] in ('OK', 'ACCEPTED')}
         missing = [s for s in EXPECTED_STAGES if s not in seen]
@@ -153,6 +186,8 @@ class PlannerTrace:
             missing_stages=missing, hp=attempt.get('hp_schedule'),
             optimizer_backend=attempt.get('optimizer_backend'),
             result=result, stages=self.entries, publication_evidence=publication,
+            published_flow_rows=(self._published_rows if self._published_rows is not None and publication.get("status") == "LINKED" else
+                dict(contract="PUBLISHED_FLOW_ROWS_V1", status="UNAVAILABLE", reason="SELECTED_RESULT_UNBOUND")),
             runtime_provenance=attempt.get("runtime_provenance"))
 
 

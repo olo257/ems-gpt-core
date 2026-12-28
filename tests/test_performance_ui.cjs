@@ -4,6 +4,25 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1])
 for (const script of scripts) new vm.Script(script);
 // The old regex extracted only the IIFE, hiding the ASI bug at the preceding
 // setInterval call. Run the entire script tag exactly as shipped in the page.
+const publicationScript=scripts.find(s=>s.includes('function renderPublicationEvidence('));
+assert(publicationScript);
+const snippet=publicationScript.slice(publicationScript.indexOf('function renderPublicationEvidence('),publicationScript.indexOf('async function loadView('));
+const evidenceElements=new Map();
+const evidenceContext={document:{getElementById(id){assert(html.includes("id='"+id+"'"));if(!evidenceElements.has(id))evidenceElements.set(id,{});return evidenceElements.get(id);}}};
+vm.runInNewContext(snippet,evidenceContext);
+evidenceContext.renderPublicationEvidence([]);
+assert.equal(evidenceElements.get('publicationEvidenceState').textContent,'Brak opublikowanego śladu');
+evidenceContext.renderPublicationEvidence([{status:'REJECTED'},{status:'PUBLISHED',
+ publication_evidence:{status:'LINKED',optimizer_sequence:3,optimizer_stage:'PRIMARY_BUY',published_slots:2},
+ runtime_provenance:{status:'AVAILABLE',app_version:'0.41.8',backend:'cython_v2',python_source_sha256:'a'.repeat(64),solver_artifact_sha256:'b'.repeat(64),native_kernel_sha256:'c'.repeat(64)},
+ published_flow_rows:{status:'AVAILABLE',rows:[{},{}]}}]);
+assert(evidenceElements.get('publicationEvidenceState').textContent.includes('niezależny audyt HP'));
+assert.equal(evidenceElements.get('publicationRuntime').textContent,'0.41.8 / Cython V2');
+assert.equal(evidenceElements.get('publicationSelection').textContent,'#3 · PRIMARY_BUY');
+assert.equal(evidenceElements.get('publicationRows').textContent,'2 / 2 · odczytane');
+evidenceContext.renderPublicationEvidence([{status:'PUBLISHED'}]);
+assert(evidenceElements.get('publicationEvidenceState').textContent.includes('Starszy'));
+assert.equal(evidenceElements.get('publicationRuntime').textContent,'—');
 const monitors = scripts.filter(s=>s.includes('function initPerformance()'));
 assert.equal(monitors.length,1);
 const src = monitors[0];

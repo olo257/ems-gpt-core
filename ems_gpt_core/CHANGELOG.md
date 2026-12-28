@@ -1,3 +1,8 @@
+## 0.41.8
+- Read seven committed slot fields after publication, record bounded digest and row projection for independent HP audit.
+- Display latest published selection, runtime provenance and captured rows in planner diagnostics WebUI.
+- Diagnostic only: no change to dispatch, PPD, schema or control; SELECT failure does not invalidate a committed plan.
+
 ## 0.41.7 — identyfikacja opublikowanej próby optymalizacji
 
 - Ślad JSON v1 zawiera opcjonalny znacznik wybranego wyniku po zatwierdzeniu transakcji publikacji (sekwencja, etap, SHA-256 wejść i wyniku, liczba opublikowanych slotów).

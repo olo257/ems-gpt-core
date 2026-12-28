@@ -697,6 +697,7 @@ def build_planner(a: PlannerAdapters):
         # exact selected solver object, not necessarily the last or cheapest.
         # Diagnostics must not change the already committed plan.
         trace.record_publication(optimization, run_id, published, len(source))
+        trace.record_published_rows(db, run_id)
         record_event("plan_published","planner",{"run_id":run_id,"run_type":run_type,"rows":published})
         for shortfall in hp_shortfalls:
             record_event("hp_minimum_heating_shortfall", "planner", shortfall, "WARNING")
