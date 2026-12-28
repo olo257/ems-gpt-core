@@ -58,7 +58,7 @@ jobs:
               x=select_optimizer(requested)
               assert x.name==expected, x
               assert x.reason==("FORCED_PYTHON" if requested=="python" else "NATIVE_VALIDATED"), x
-              provenance=runtime_provenance(x,"0.41.7","test")
+              provenance=runtime_provenance(x,"0.41.8","test")
               assert provenance["status"]=="AVAILABLE", provenance
               assert ("native_kernel_sha256" in provenance)==(expected=="cython_v2"), provenance
               print(requested,x)

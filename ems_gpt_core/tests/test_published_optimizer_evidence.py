@@ -94,6 +94,40 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(record["status"],"LINKED",record)
         self.assertEqual({k:v for k,v in after["optimization"].items() if k!="effective_required_soc_pcts"},
                          self.trace.entries[record["optimizer_sequence"]-1]["optimizer_result"])
+    def test_postcommit_row_read_binds_exact_data(self):
+        from unittest.mock import MagicMock
+        a=self.trace.optimizer(solve,"FIRST",[ROW]); self.trace.record_publication(a,RUN,1,1)
+        db=MagicMock()
+        cur=db.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        row=dict(slot_start_utc=ROW["slot_start_utc"],soc_start_plan_pct="40.00",
+                 soc_end_plan_pct="40.00",planned_buy_kwh="0.000000")
+        cur.fetchall.return_value=[row]
+        self.trace.record_published_rows(db,RUN)
+        evidence=payload(self.trace)["published_flow_rows"]
+        self.assertEqual(evidence["status"],"AVAILABLE")
+        self.assertEqual(evidence["rows"][0]["soc_start_plan_pct"],"40.00")
+        self.assertEqual(evidence["rows_sha256"],sha256(json.dumps(
+            {k:evidence[k] for k in ("run_id","optimizer_sha256","rows")},
+            ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+        self.assertIn("FROM ems_gpt_slots",cur.execute.call_args.args[0])
+        self.assertEqual(cur.execute.call_args.args[1],(RUN,))
+        self.assertEqual(payload(self.trace,"REJECTED")["published_flow_rows"]["status"],"UNAVAILABLE")
+    def test_partial_or_failed_postcommit_read_never_changes_selected_result(self):
+        from unittest.mock import MagicMock
+        a=self.trace.optimizer(solve,"FIRST",[ROW]);self.trace.record_publication(a,RUN,1,1)
+        db=MagicMock()
+        cur=db.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value=[]
+        self.trace.record_published_rows(db,RUN)
+        self.assertEqual(payload(self.trace)["published_flow_rows"]["reason"],"COMMITTED_ROW_COUNT_MISMATCH")
+        cur.execute.side_effect=RuntimeError("test")
+        self.trace.record_published_rows(db,RUN)
+        self.assertEqual(payload(self.trace)["published_flow_rows"]["reason"],"COMMITTED_ROW_READ_UNAVAILABLE")
+        self.assertEqual(payload(self.trace)["publication_evidence"]["status"],"LINKED")
+    def test_unlinked_read_never_queries_database(self):
+        from unittest.mock import Mock
+        db=Mock(); self.trace.record_published_rows(db,RUN)
+        db.assert_not_called()
     def test_no_provenance_changes_solver(self):
         # The ARM64 suite mounts /repo tests beside /app runtime modules.
         # Earlier tests can populate sys.modules from either tree; provenance
