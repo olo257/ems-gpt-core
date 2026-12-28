@@ -1,6 +1,6 @@
 # EMS-GPT Core
 
-Wersja kodu: **0.41.6**.
+Wersja kodu: **0.41.7**.
 
 Dokumenty obowiązujące:
 
