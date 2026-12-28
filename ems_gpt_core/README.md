@@ -35,3 +35,14 @@ Najważniejsze reguły wykonawcze:
 - brak danych wykonawczych działa fail-safe i wyłącza odbiory elastyczne.
 
 
+
+### Lokalne mapowanie telemetrii (0.41.8)
+
+Przed aktualizacją przygotuj plik `/media/ems-gpt-core/entity-map.json`
+w lokalnym katalogu media HA. Wymaga on schematu `schema_version: 1`,
+mapy `entities` (klucze z `entity_mapping_service.ENTITY_KEYS`) oraz
+`pv_forecast_entities` zawierającej po dwie encje dla `today` i
+`tomorrow`. Temperatura ogrodowa nadal korzysta z istniejącej opcji
+`garden_temperature_entity`. Nie udostępniaj rzeczywistych mapowań
+w publicznym repozytorium. Brak lub błąd pliku zatrzymuje uruchomienie
+przed inicjalizacją klientów bazy i sterowania.
