@@ -3,8 +3,10 @@ import copy
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,13 +95,29 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual({k:v for k,v in after["optimization"].items() if k!="effective_required_soc_pcts"},
                          self.trace.entries[record["optimizer_sequence"]-1]["optimizer_result"])
     def test_no_provenance_changes_solver(self):
-        backend=select_optimizer("python")
-        info=runtime_provenance(backend,"0.41.7","CORE_TEST")
-        self.assertEqual(info["status"],"AVAILABLE")
-        self.assertEqual(info["solver_artifact_sha256"],sha256(Path(sys.modules[backend.solver.__module__].__file__).read_bytes()).hexdigest())
-        self.assertEqual(info["backend"],"python")
-        self.assertEqual(len(info["python_source_sha256"]),64)
-        self.assertNotIn("options",info)
+        # The ARM64 suite mounts /repo tests beside /app runtime modules.
+        # Earlier tests can populate sys.modules from either tree; provenance
+        # deliberately rejects mixed roots. Use one coherent runtime in a
+        # fresh interpreter, just as the real add-on does at startup.
+        root = Path(sys.modules[runtime_provenance.__module__].__file__).resolve().parent
+        check = """
+from hashlib import sha256
+from pathlib import Path
+import sys
+from planner_backend_service import select_optimizer
+from planner_diagnostics_service import runtime_provenance
+backend = select_optimizer("python")
+info = runtime_provenance(backend, "0.41.7", "CORE_TEST")
+assert info["status"] == "AVAILABLE", info
+assert info["solver_artifact_sha256"] == sha256(Path(sys.modules[backend.solver.__module__].__file__).read_bytes()).hexdigest(), info
+assert info["backend"] == "python"
+assert len(info["python_source_sha256"]) == 64
+assert "options" not in info
+"""
+        completed = subprocess.run([sys.executable, "-c", check], cwd=root,
+                                   env=dict(os.environ, PYTHONPATH=str(root)),
+                                   capture_output=True, text=True, timeout=30)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
     def test_v2_requires_and_hashes_native_kernel(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as d:
