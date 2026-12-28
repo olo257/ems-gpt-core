@@ -1,3 +1,10 @@
+## 0.41.7 — identyfikacja opublikowanej próby optymalizacji
+
+- Ślad JSON v1 zawiera opcjonalny znacznik wybranego wyniku po zatwierdzeniu transakcji publikacji (sekwencja, etap, SHA-256 wejść i wyniku, liczba opublikowanych slotów).
+- Identyfikacja według tożsamości obiektu solvera, bez zgadywania ostatniej lub najtańszej próby. Niejednoznaczność i częściowa publikacja oznaczają brak dowodu.
+- Identyfikacja uruchomionego kodu Python i pliku wybranego solvera, wersji aplikacji i architektury. Bez poświadczeń i całej konfiguracji.
+- Bez zmian algorytmu, kontraktów, PPD, sterowania, schematu SQL i fingerprintu Cythona; nie jest pełnym replayem ani dowodem oszczędności.
+
 ## 0.41.6 — kontrakt interwału prognozy HP
 
 - Jawne stałe dla kwadransa 15 min i progu aktywności 0,02 kWh; bez zmiany

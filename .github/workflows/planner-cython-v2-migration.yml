@@ -51,12 +51,16 @@ jobs:
           docker run --rm --entrypoint python ems-gpt-v2-ci -c '
           import platform,sys
           from planner_backend_service import select_optimizer
+          from planner_diagnostics_service import runtime_provenance
           assert platform.machine()=="aarch64"
           assert sys.version_info[:2]==(3,13)
           for requested,expected in [("auto","cython_v2"),("cython_v2","cython_v2"),("cython_v1","cython_v1"),("python","python")]:
               x=select_optimizer(requested)
               assert x.name==expected, x
               assert x.reason==("FORCED_PYTHON" if requested=="python" else "NATIVE_VALIDATED"), x
+              provenance=runtime_provenance(x,"0.41.7","test")
+              assert provenance["status"]=="AVAILABLE", provenance
+              assert ("native_kernel_sha256" in provenance)==(expected=="cython_v2"), provenance
               print(requested,x)
           '
           docker run --rm --entrypoint sh ems-gpt-v2-ci -c '! command -v gcc && ! command -v cython'

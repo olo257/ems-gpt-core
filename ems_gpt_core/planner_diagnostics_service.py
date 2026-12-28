@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import copy
+from hashlib import sha256
+from pathlib import Path
+import platform
+import sys
 import inspect
 import json
 import time
@@ -16,6 +20,10 @@ class PlannerTrace:
         self.attempt_id = attempt_id
         self.started = time.monotonic()
         self.entries = []
+        # Strong references prevent object-ID reuse, including identical outputs
+        # from different alternatives. Released as soon as publication is linked.
+        self._optimizer_objects = []
+        self._publication = None
 
     def add(self, stage, status, **evidence):
         self.entries.append(dict(sequence=len(self.entries) + 1, stage=stage,
@@ -77,11 +85,64 @@ class PlannerTrace:
             comparison['weakened_contracts'] = weakened
         entry.update(status='OK', optimizer_result=copy.deepcopy(result),
                      summary=summary, comparison=comparison)
+        self._optimizer_objects.append((result, entry))
         return result
+
+    def record_publication(self, selected, run_id, published_slots, expected_slots):
+        """Post-commit observation only. Never change selection or planner outcome."""
+        self._publication = dict(contract="SELECTED_OPTIMIZER_V1", status="UNAVAILABLE")
+        try:
+            if type(published_slots) is not int or type(expected_slots) is not int or expected_slots <= 0 or published_slots != expected_slots:
+                self._publication["reason"] = "PARTIAL_PUBLICATION"
+                return
+            matches = [entry for obj, entry in self._optimizer_objects if obj is selected]
+            if len(matches) != 1:
+                self._publication["reason"] = "SELECTED_RESULT_NOT_UNIQUE"
+                return
+            entry = matches[0]
+            if (entry["status"] != "OK" or len(entry["optimizer_result"]["flows"]) != expected_slots
+                    or len(entry["optimizer_inputs"]["rows"]) != expected_slots):
+                self._publication["reason"] = "SELECTED_HORIZON_MISMATCH"
+                return
+            # The policy adds a known effective-required-SOC vector after
+            # solver return. Accept only that exact bound input augmentation,
+            # never a mutated physical flow, objective or other result field.
+            candidate = dict(selected)
+            original = entry["optimizer_result"]
+            if "effective_required_soc_pcts" in candidate and "effective_required_soc_pcts" not in original:
+                vector = candidate.pop("effective_required_soc_pcts")
+                if canonical_evidence(vector) != canonical_evidence(entry["optimizer_inputs"].get("required_soc_pcts")):
+                    self._publication["reason"] = "SELECTED_REQUIRED_SOC_CHANGED"
+                    return
+            if canonical_evidence(candidate) != canonical_evidence(original):
+                self._publication["reason"] = "SELECTED_RESULT_CHANGED"
+                return
+            self._publication = dict(contract="SELECTED_OPTIMIZER_V1", status="LINKED",
+                run_id=run_id, published_slots=published_slots, expected_slots=expected_slots,
+                optimizer_sequence=entry["sequence"], optimizer_stage=entry["stage"],
+                optimizer_sha256=optimizer_evidence_sha256(entry))
+        except Exception:
+            # Evidence collection is best effort. A valid plan already committed
+            # must never be reported failed due to diagnostic serialization.
+            self._publication = dict(contract="SELECTED_OPTIMIZER_V1", status="UNAVAILABLE",
+                                     reason="PUBLICATION_EVIDENCE_ERROR")
+        finally:
+            self._optimizer_objects.clear()
 
     def payload(self, attempt, status, result=None, error=None):
         seen = {e['stage'] for e in self.entries if e['status'] in ('OK', 'ACCEPTED')}
         missing = [s for s in EXPECTED_STAGES if s not in seen]
+        publication = dict(contract="SELECTED_OPTIMIZER_V1",
+                           status="NOT_PUBLISHED" if status != "PUBLISHED" else "UNAVAILABLE")
+        if status == "PUBLISHED" and self._publication:
+            publication = dict(self._publication)
+            if publication["status"] == "LINKED" and (
+                    not isinstance(result, dict) or result.get("run_id") != publication["run_id"]
+                    or attempt.get("planner_run_id") != publication["run_id"]
+                    or result.get("rows") != publication["published_slots"]):
+                publication = dict(contract="SELECTED_OPTIMIZER_V1", status="UNAVAILABLE",
+                                   reason="PUBLISHED_RESULT_MISMATCH")
+        self._optimizer_objects.clear()
         return dict(schema_version=1, attempt_id=self.attempt_id,
             run_id=attempt.get('planner_run_id'), status=status,
             started_at=attempt['started_at'], run_type=attempt['run_type'],
@@ -91,7 +152,8 @@ class PlannerTrace:
             complete=status == 'PUBLISHED' and not missing,
             missing_stages=missing, hp=attempt.get('hp_schedule'),
             optimizer_backend=attempt.get('optimizer_backend'),
-            result=result, stages=self.entries)
+            result=result, stages=self.entries, publication_evidence=publication,
+            runtime_provenance=attempt.get("runtime_provenance"))
 
 
 def encode_evidence(value):
@@ -102,6 +164,60 @@ def encode_evidence(value):
             return item.isoformat()
         return str(item)
     return json.dumps(value, ensure_ascii=False, default=encode)
+
+
+def canonical_evidence(value):
+    """Use exactly the JSON data model persisted by encode_evidence."""
+    normalized = json.loads(encode_evidence(value))
+    return json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def optimizer_evidence_sha256(entry):
+    return sha256(canonical_evidence(dict(sequence=entry["sequence"], stage=entry["stage"],
+        optimizer_inputs=entry["optimizer_inputs"], optimizer_result=entry["optimizer_result"]))).hexdigest()
+
+
+def runtime_provenance(backend, app_version, planner_version, *, root=None):
+    """Hash runtime Python files and the selected solver artifact at startup.
+
+    Not an image/dependency hash, signature, or disclosure of runtime options.
+    Failure is explicitly unavailable and does not change backend selection.
+    """
+    base = dict(contract="CORE_RUNTIME_SOURCE_V1", app_version=app_version,
+                planner_version=planner_version, backend=backend.name, status="UNAVAILABLE")
+    try:
+        if not isinstance(app_version, str) or not app_version:
+            return dict(base, reason="APP_VERSION_UNAVAILABLE")
+        root = Path(root or Path(__file__).resolve().parent).resolve()
+        source = sorted(root.glob("*.py"), key=lambda p:p.name)
+        if not source:
+            raise ValueError("no runtime source files")
+        digest = sha256()
+        for path in source:
+            data = path.read_bytes()
+            digest.update(path.name.encode("utf-8") + b"\0")
+            digest.update(len(data).to_bytes(8, "big"))
+            digest.update(data)
+        module = sys.modules.get(backend.solver.__module__)
+        artifact = Path(module.__file__).resolve()
+        if artifact.parent != root or not artifact.name.startswith("planner_dispatch_"):
+            raise ValueError("solver artifact outside runtime source")
+        metadata = dict(base, status="AVAILABLE", python_source_sha256=digest.hexdigest(),
+                        python_source_count=len(source), solver_artifact=artifact.name,
+                        solver_artifact_sha256=sha256(artifact.read_bytes()).hexdigest(),
+                        python_version=platform.python_version(), architecture=platform.machine())
+        # V2 is a Python driver plus a loaded compiled kernel. Hash BOTH
+        # artifacts, not just the driver which could stay unchanged.
+        if backend.name == "cython_v2":
+            kernel = Path(sys.modules["planner_dense_kernel_v2"].__file__).resolve()
+            if kernel.parent != root or not kernel.name.startswith("planner_dense_kernel_v2."):
+                raise ValueError("native kernel artifact outside runtime source")
+            metadata.update(native_kernel_artifact=kernel.name,
+                            native_kernel_sha256=sha256(kernel.read_bytes()).hexdigest())
+        return metadata
+    except Exception:
+        return dict(base, reason="RUNTIME_PROVENANCE_UNAVAILABLE")
 
 
 def persist_trace(db, payload):

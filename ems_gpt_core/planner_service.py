@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Callable
 
 from battery_supply_policy import GRID_FEED, battery_slot_valuations, observed_inventory
-from planner_diagnostics_service import PlannerTrace, persist_trace
+from planner_diagnostics_service import PlannerTrace, persist_trace, runtime_provenance
 from planner_policy_service import solve_buy_policy
 from planner_backend_service import select_optimizer
 from ingestion_service import original_rce_windows
@@ -84,6 +84,7 @@ class PlannerAdapters:
     tou_program_snapshot: Callable
     record_event: Callable
     prepare_buy_windows: Callable | None = None
+    app_version: str | None = None
 
 def build_planner(a: PlannerAdapters):
     OPTIONS = a.options
@@ -98,6 +99,7 @@ def build_planner(a: PlannerAdapters):
     backend = select_optimizer(OPTIONS.get("planner_optimizer_backend", "auto"),
                                python_solver=optimize_energy_horizon)
     solve_energy_horizon = backend.solver
+    provenance = runtime_provenance(backend, a.app_version, PLANNER_VERSION)
     logger = logging.getLogger(__name__)
     if backend.reason.startswith("FALLBACK_") or (backend.name == "python" and backend.reason != "FORCED_PYTHON"):
         logger.warning("Planner optimizer: %s (%s)", backend.name, backend.reason)
@@ -691,6 +693,10 @@ def build_planner(a: PlannerAdapters):
               validated_at=NOW(6),published_at=NOW(6),validation_status='ACCEPTED',
               validation_reason=%s,updated_at=NOW(6) WHERE run_id=%s""",(validation_reason,run_id))
             audit_stage(cur,run_id,"VALIDATE","ACCEPTED",published,"atomic publish")
+        # The database transaction has exited successfully. Policy returns the
+        # exact selected solver object, not necessarily the last or cheapest.
+        # Diagnostics must not change the already committed plan.
+        trace.record_publication(optimization, run_id, published, len(source))
         record_event("plan_published","planner",{"run_id":run_id,"run_type":run_type,"rows":published})
         for shortfall in hp_shortfalls:
             record_event("hp_minimum_heating_shortfall", "planner", shortfall, "WARNING")
@@ -705,6 +711,7 @@ def build_planner(a: PlannerAdapters):
             "failed_stage": "STARTUP",
             "candidate_rows": [],
             "optimizer_backend": {"name": backend.name, "reason": backend.reason},
+            "runtime_provenance": provenance,
         }
         trace = PlannerTrace(attempt['attempt_id'])
         attempt['trace'] = trace

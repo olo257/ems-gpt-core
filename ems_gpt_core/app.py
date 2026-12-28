@@ -37,7 +37,7 @@ from telemetry_service import TelemetryAdapters, build_telemetry
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.6"
+APP_VERSION = "0.41.7"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -255,6 +255,7 @@ _PLANNER = build_planner(PlannerAdapters(
     setting=setting, audit_stage=audit_stage, active_tou_program=active_tou_program,
     tou_program_snapshot=tou_program_snapshot, record_event=record_event,
     prepare_buy_windows=lambda rows, cur, soc=None: _INGESTION.ensure_buy_window_capacity(rows, cur, soc),
+    app_version=APP_VERSION,
 ))
 optimize_hp_heating_slots = _PLANNER.optimize_hp_heating_slots
 PERFORMANCE = PerformanceMonitor(_PLANNER.optimizer_backend)
