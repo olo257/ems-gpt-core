@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone
 from types import SimpleNamespace
 from typing import Callable
+from temperature_service import activation, utc
 
 
 @dataclass(frozen=True)
@@ -42,10 +43,16 @@ def build_telemetry(a: TelemetryAdapters):
 
 
     def capture_telemetry() -> bool:
-        with ThreadPoolExecutor(max_workers=min(8, len(ENTITIES))) as pool:
-            states = dict(zip(ENTITIES, pool.map(ha_state, ENTITIES.values())))
-        available = sum(value is not None for value in states.values())
         clock = local_now()
+        shared_from = activation(OPTIONS.get("shared_temperature_from_utc"))
+        wanted = {k:v for k,v in ENTITIES.items() if not (
+            k == "outside_temperature" and shared_from is not None and utc(clock) >= shared_from)}
+        with ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
+            states = dict(zip(wanted, pool.map(ha_state, wanted.values())))
+        clock = local_now()
+        if shared_from is not None and utc(clock) >= shared_from:
+            states.pop("outside_temperature",None)
+        available = sum(value is not None for value in states.values())
         active = slot_start(clock)
         now = clock.replace(tzinfo=None)
         start = active.replace(tzinfo=None)
@@ -104,7 +111,7 @@ def build_telemetry(a: TelemetryAdapters):
                number(states["hp_flow"]),
                power_w(states["hp_heat_consumption"]), power_w(states["hp_heat_production"]),
                power_w(states["hp_dhw_production"]), power_w(states["hp_cool_consumption"]),
-               power_w(states["hp_cool_production"]), number(states["outside_temperature"]),
+               power_w(states["hp_cool_production"]), number(states.get("outside_temperature")),
                number(states["hp_operations_counter"]), number(states["hp_operations_hours"]),
                "COMPLETE" if available == len(states) else "PARTIAL", json.dumps(payload, ensure_ascii=False),
                slot_id,start_utc.replace(tzinfo=None),start,

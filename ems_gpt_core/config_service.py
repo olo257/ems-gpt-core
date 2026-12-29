@@ -20,6 +20,8 @@ LEGACY_REMOVED_OPTIONS = {"agent_api_token"}
 ADDON_ONLY_SETTINGS = {
     *DEYE_PROGRAM_SOC_DEFAULTS,
     "garden_temperature_entity",
+    "room_temperature_entity",
+    "shared_temperature_from_utc",
     "planner_optimizer_backend",
 }
 
@@ -182,6 +184,8 @@ DEFAULT_OPTIONS = {
     "soc_target_max_pct": 95.0,
     **DEYE_PROGRAM_SOC_DEFAULTS,
     "garden_temperature_entity": "sensor.klimat_w_ogrodzie_temperature",
+    "room_temperature_entity": "",
+    "shared_temperature_from_utc": "",
     "night_heating_threshold_c": 10.0,
     "hp_min_heating_hours": 10.0,
     "hp_min_cycle_hours": 2.0,

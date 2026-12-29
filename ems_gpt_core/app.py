@@ -35,10 +35,11 @@ from recovery_service import RecoveryAdapters, build_recovery
 from runtime_service import build_runtime
 from todo_service import TodoService
 from telemetry_service import TelemetryAdapters, build_telemetry
+from temperature_service import TemperatureWorker, configuration as temperature_configuration
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.8"
+APP_VERSION = "0.41.9"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -54,6 +55,7 @@ ENTITIES, PV_FORECAST_ENTITIES = load_entity_mapping(
     Path("/media/ems-gpt-core/entity-map.json"), OPTIONS["garden_temperature_entity"]
 )
 TZ = ZoneInfo(OPTIONS["timezone"])
+temperature_configuration(OPTIONS)
 _RUNTIME = build_runtime(APP_NAME, APP_VERSION, LOG)
 LOCK = _RUNTIME.lock
 STATE = _RUNTIME.state
@@ -457,6 +459,8 @@ def main() -> None:
         initialize()
         record_event("executor_startup_mode", "executor", startup_executor,
                      "INFO" if startup_executor["mode"] == "LIVE" else "WARNING")
+        temperature_worker = TemperatureWorker(db=db, token=SUPERVISOR_TOKEN, options=OPTIONS, log=LOG)
+        threading.Thread(target=temperature_worker.loop, daemon=True, name="quarter-temperature").start()
         threading.Thread(target=engine_loop, daemon=True).start()
         threading.Thread(target=startup_database_audit, daemon=True).start()
         LOG.info("%s %s started; executor=%s", APP_NAME, APP_VERSION, startup_executor["mode"])

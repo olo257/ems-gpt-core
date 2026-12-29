@@ -617,3 +617,37 @@ ponowienie po awarii lub zmianie blokady. Sprzedaż baterii i odbiory PV są
 wyłączane, a niezależne harmonogramy HP_HEAT_DHW i HP_DHW pozostają zachowane.
 Zdarzenia published_buy_fallback i published_buy_fallback_blocked pokazują
 plan, decyzję i powód autoryzacji. Stan błędu planera pozostaje widoczny.
+
+
+## Wspólna temperatura Core / HP (0.41.9 / 0.5.14)
+
+Core jest jedynym producentem `ems_gpt_core_temperature_15`: klucz
+`(entity_id, slot_start_utc)`, temperatura w °C, jawne źródło
+`HA_RECORDER_TIME_WEIGHTED_V1`, czas rzeczywistej publikacji UTC.
+Każdy zamknięty kwadrans to średnia ważona czasem stanu HA. Potrzebny
+jest potwierdzony stan na lewym brzegu i poprawne stany w całym
+`[start,end)`. Nie ma limitu wieku niezmiennej wartości. Nieznana,
+niedostępna lub błędna jednostka pozostawia lukę; brak nie jest zerem.
+Niezależny worker uruchamia się po restarcie i co 15 min, z 2-minutowym
+buforem Recorder; maks. sześć godzin na cykl, rotacyjnie do siedmiu dni.
+Nie pozoruje próbek minutowych ani nie modyfikuje zapisanych wartości.
+Wyłączenie lub niedostępność workera nie blokuje kolektora/planera.
+Core uzupełnia tylko NULL w istniejącym `actual_temperature_c` według
+UTC; czas uzupełnienia jest osobny, aby nie zaliczać później odzyskanej
+temperatury jako dostępnej podczas wcześniejszej publikacji planu.
+
+**Bezpieczne przełączenie:** wgrać oba wydania z pustym
+`shared_temperature_from_utc` (tryb dotychczasowy), potwierdzić tabelę
+utworzoną przez Core i nadać istniejącemu kontu HP wyłącznie SELECT
+na tę tabelę (przykład SQL w HP). W Core ustawić
+`room_temperature_entity` na ten sam czujnik co `entities.room` HP,
+a `garden_temperature_entity` na `entities.outdoor` HP (pomimo nazwy
+opcji chodzi o źródło głównej temperatury zewnętrznej). Ustawić tę samą
+**przyszłą pełną godzinę UTC** w obu `shared_temperature_from_utc`,
+np. `2027-01-01T00:00:00Z`. Uruchomić oba dodatki przed tym momentem.
+Nie zmieniać mapowania ani daty po aktywacji bez oddzielnej migracji.
+Wcześniejsza historia pozostaje w starym formacie. Retencja Recorder
+ogranicza odzysk utraconych danych po dłuższej awarii; nie ma to związku
+z wiekiem niezmiennego stanu. Brak uprawnienia lub danych wspólnych
+oznacza widoczną lukę w HP, nie przełączenie na niezależny czujnik.
+Dane energetyczne, sterowanie, parametry i algorytm optymalizatora bez zmian.
