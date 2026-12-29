@@ -1,3 +1,8 @@
+## 0.41.10
+- Jednolity panel wspólnych temperatur Core/HP: źródło, czas kwadransa i jego publikacji, pokrycie 24 h, osobne luki i opóźnione zapisy dla obu czujników.
+- Nowy GET /api/temperatures, tylko SELECT z istniejącej tabeli. Brak uprawnień odróżniony od rzeczywistych luk; bez starych wartości udających aktualne.
+- Bez zmian kolektora, odzysku, historii, prognoz, sterowania, schematu SQL i uprawnień.
+
 ## 0.41.9
 - Wspólny, opcjonalny kontrakt temperatur salonu i zewnętrznej: jedna tabela UTC 15 min zarządzana przez Core, HP tylko SELECT.
 - Średnia ważona czasem z potwierdzonego stanu początkowego i zmian Recorder; bez limitu wieku stałej wartości, bez mostkowania unknown/unavailable.

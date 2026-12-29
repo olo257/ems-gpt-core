@@ -36,10 +36,11 @@ from runtime_service import build_runtime
 from todo_service import TodoService
 from telemetry_service import TelemetryAdapters, build_telemetry
 from temperature_service import TemperatureWorker, configuration as temperature_configuration
+from temperature_view import read_temperature_view
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.9"
+APP_VERSION = "0.41.10"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -417,6 +418,7 @@ Handler = build_handler(ApiAdapters(
     database_catalog=database_catalog,
     slot_column_audit=slot_column_audit,
     performance_snapshot=PERFORMANCE.snapshot,
+    temperature_view=lambda: read_temperature_view(db, *temperature_configuration(OPTIONS), local_now(), TZ.key),
 ))
 
 

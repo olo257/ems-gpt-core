@@ -76,6 +76,25 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(h.status, 400)
 
 
+    def test_temperature_view_route_only_uses_read_adapter(self):
+        values = {f.name: lambda *a, **k: self.fail("unexpected dependency")
+                  for f in fields(ApiAdapters)}
+        values.update(app_name="test", app_version="0.41.10", state={},
+            lock=threading.Lock(), log=logging.getLogger("test"), html="",
+            temperature_view=lambda: {"contract":"CORE_TEMPERATURE_VIEW_V1","status":"OK"})
+        handler_cls = build_handler(ApiAdapters(**values))
+        class Capture(handler_cls):
+            def __init__(self, path): self.path = path
+            def json(self, payload, status=200):
+                self.status, self.payload = status, payload
+        h = Capture("/ingress/api/temperatures")
+        h.do_GET()
+        self.assertEqual(h.status, 200)
+        self.assertEqual(h.payload["contract"], "CORE_TEMPERATURE_VIEW_V1")
+        h = Capture("/api/temperatures?hours=96")
+        h.do_GET()
+        self.assertEqual(h.status, 400)
+
     def test_http_ingress_serves_webui_and_performance_without_db(self):
         self.monitor.sample()
         self.monitor.record_plan(0.543, "PUBLISHED")

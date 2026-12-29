@@ -651,3 +651,17 @@ ogranicza odzysk utraconych danych po dłuższej awarii; nie ma to związku
 z wiekiem niezmiennego stanu. Brak uprawnienia lub danych wspólnych
 oznacza widoczną lukę w HP, nie przełączenie na niezależny czujnik.
 Dane energetyczne, sterowanie, parametry i algorytm optymalizatora bez zmian.
+
+
+### Wspólny panel temperatur
+GET `/api/temperatures` (`CORE_TEMPERATURE_VIEW_V1`) odczytuje wyłącznie
+kanoniczne kwadranse z ostatnich maksymalnie 24 godzin od aktywacji,
+z 2-minutowym buforem Recorder. Wszystkie granice i czas publikacji
+są UTC; w WebUI czas lokalny (Europe/Warsaw lub strefa aplikacji).
+Status GAPS oznacza brak oczekiwanego rekordu, nie starą wartość
+niezmiennego czujnika. UNAVAILABLE oznacza nieudany odczyt — wartości
+i liczniki dostępności są nieznane, nie zero. Wiersze opóźnione
+opublikowano ponad 15 minut po zamknięciu kwadransa; to ślad
+opóźnionego zapisu, nie dowód przyczyny przerwy. Dane przed aktywacją
+nie są zaliczane do wspólnego pokrycia. Panel pokazuje ostatnie
+osiem kwadransów, API do 96. Brak ingerencji w odzyskiwanie i sterowanie.
