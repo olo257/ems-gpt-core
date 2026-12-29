@@ -128,3 +128,37 @@ class CanonicalTests(TestCase):
         self.assertIsNone(params[26])
         self.assertEqual(params[29],"COMPLETE")
         self.assertNotIn("outside_temperature",params[30])
+
+    def test_temperature_available_at_publication_not_energy_timestamp(self):
+        import sqlite3
+        from hp_profile_service import heating_profile, temperature_counts
+
+        # Run the actual qualification SELECT against a tiny SQL fixture.
+        # Older legacy records inherit the energy timestamp; recovered
+        # canonical temperatures have their own later availability.
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory=sqlite3.Row
+            conn.execute("""CREATE TABLE ems_gpt_slots (
+                slot_start TEXT, actual_temperature_c REAL,
+                actual_recorded_at TEXT, actual_temperature_recorded_at TEXT)""")
+            day=datetime(2026,1,2)
+            profile=heating_profile({"hp_heating_season":"shoulder"})
+            lower,_=profile.temperature_bounds(day)
+            publication=lower+timedelta(hours=1)
+            now=publication+timedelta(hours=1)
+            def as_sql(values):
+                return tuple(v.isoformat(sep=" ") if isinstance(v,datetime) else v for v in values)
+            conn.executemany("INSERT INTO ems_gpt_slots VALUES (?,?,?,?)",map(as_sql,[
+                (lower,0,lower+timedelta(minutes=20),None),
+                (lower+timedelta(minutes=15),0,lower+timedelta(minutes=35),
+                 publication+timedelta(minutes=10)),
+                (lower+timedelta(minutes=30),0,lower+timedelta(minutes=50),
+                 publication-timedelta(minutes=1)),
+            ]))
+            class Cursor:
+                def execute(self,sql,params):
+                    self.result=conn.execute(sql.replace("%s","?"), as_sql(params))
+                def fetchone(self):
+                    return dict(self.result.fetchone())
+            count=temperature_counts(Cursor(),profile,[day],now,publication)[day]
+            self.assertEqual(count,{"qualifying_now":3,"qualifying_at_publication":2})

@@ -358,7 +358,7 @@ class ReplanPolicyTests(unittest.TestCase):
         self.assertEqual(cursor.queries[3][1][1:3],
                          (self.start.replace(hour=19, minute=0) - timedelta(days=1),
                           self.start.replace(hour=6, minute=0)))
-        self.assertIn('actual_recorded_at<=%s',cursor.queries[3][0])
+        self.assertIn('COALESCE(actual_temperature_recorded_at,actual_recorded_at)<=%s',cursor.queries[3][0])
 
 
 class SchedulerMinuteDispatchTests(unittest.TestCase):
