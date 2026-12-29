@@ -1,3 +1,9 @@
+## 0.41.9
+- Wspólny, opcjonalny kontrakt temperatur salonu i zewnętrznej: jedna tabela UTC 15 min zarządzana przez Core, HP tylko SELECT.
+- Średnia ważona czasem z potwierdzonego stanu początkowego i zmian Recorder; bez limitu wieku stałej wartości, bez mostkowania unknown/unavailable.
+- Niezależny odzysk do 7 dni w ograniczonych partiach. Zachowanie minutowej telemetrii technicznej, historycznych pomiarów i prognoz.
+- Jawna data aktywacji na pełnej godzinie UTC; stary tryb pozostaje domyślny do uzgodnionego przełączenia obu aplikacji.
+
 ## 0.41.8
 - Read seven committed slot fields after publication, record bounded digest and row projection for independent HP audit.
 - Display latest published selection, runtime provenance and captured rows in planner diagnostics WebUI.

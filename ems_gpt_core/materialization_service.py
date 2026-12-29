@@ -175,7 +175,7 @@ def build_materializations(a: MaterializationAdapters):
                   actual_heat_pump_outlet_temperature_c=%s,actual_heat_pump_inlet_temperature_c=%s,
                   actual_heat_pump_compressor_frequency_hz=%s,actual_heat_pump_compressor_current_a=%s,
                   actual_heat_pump_flow_l_min=%s,actual_heat_pump_delta_t_c=%s,
-                  actual_heat_pump_is_running=%s,actual_temperature_c=%s,
+                  actual_heat_pump_is_running=%s,actual_temperature_c=COALESCE(actual_temperature_c,%s),
                   actual_heating_consumed_kwh=%s,actual_heating_generated_kwh=%s,actual_heating_cop=%s,
                   actual_dhw_consumed_kwh=%s,actual_dhw_generated_kwh=%s,actual_dhw_cop=%s,
                   actual_cooling_consumed_kwh=%s,actual_cooling_generated_kwh=%s,actual_cooling_cop=%s,

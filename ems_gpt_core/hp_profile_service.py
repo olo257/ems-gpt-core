@@ -209,7 +209,7 @@ def temperature_counts(cur, profile: HeatingProfile, days, now, publication=None
     for day in days:
         lower, upper = profile.temperature_bounds(day)
         cur.execute(f"""SELECT COUNT(*) qualifying_now,
-          SUM(CASE WHEN actual_recorded_at<=%s THEN 1 ELSE 0 END) qualifying_at_publication
+          SUM(CASE WHEN COALESCE(actual_temperature_recorded_at,actual_recorded_at)<=%s THEN 1 ELSE 0 END) qualifying_at_publication
           FROM ems_gpt_slots WHERE slot_start>=%s AND slot_start<%s AND slot_start<=%s
             AND actual_temperature_c{operator}%s""",
           (publication or now, lower, upper, now, profile.temperature_c))
