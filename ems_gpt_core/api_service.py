@@ -49,6 +49,7 @@ class ApiAdapters:
     html: str
     icon_path: str = "/app/icon.png"
     performance_snapshot: Callable | None = None
+    temperature_view: Callable | None = None
 
 
 def build_handler(a: ApiAdapters):
@@ -109,6 +110,16 @@ def build_handler(a: ApiAdapters):
                                "telemetry_consecutive_failures": STATE.get("telemetry_consecutive_failures"),
                                "last_telemetry_success": STATE.get("last_telemetry_success")}
                 return self.json(payload, HTTPStatus.OK if payload["ok"] else HTTPStatus.SERVICE_UNAVAILABLE)
+            if path.endswith("/api/temperatures"):
+                if urlparse(self.path).query:
+                    return self.json({"error": "invalid_query"}, HTTPStatus.BAD_REQUEST)
+                if a.temperature_view is None:
+                    return self.json({"error": "temperature_view_unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                try:
+                    return self.json(a.temperature_view())
+                except Exception:
+                    LOG.warning("temperature view unavailable")
+                    return self.json({"error": "temperature_view_unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
             if path.endswith("/api/performance"):
                 hours = parse_qs(urlparse(self.path).query).get("hours", ["1"])[0]
                 if hours not in ("1", "6", "24", "48"):
