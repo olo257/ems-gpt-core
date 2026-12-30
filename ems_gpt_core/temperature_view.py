@@ -6,6 +6,7 @@ UTC = timezone.utc
 SLOT = timedelta(minutes=15)
 GRACE = timedelta(minutes=2)
 SOURCE = "HA_RECORDER_TIME_WEIGHTED_V1"
+BRIDGED_SOURCE = "HA_RECORDER_5MIN_BRIDGED_V1"
 TABLE = "ems_gpt_core_temperature_15"
 CONTRACT = "CORE_TEMPERATURE_VIEW_V1"
 LIMITS = {"room": (-5, 55), "outdoor": (-50, 55)}
@@ -61,9 +62,9 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
             raise ValueError("invalid temperature mapping")
         with db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT entity_id,slot_start_utc,temperature_c,recorded_at_utc FROM " + TABLE +
-                " WHERE entity_id IN (%s,%s) AND source=%s AND slot_start_utc >=%s AND slot_start_utc <%s",
-                (entities["room"], entities["outdoor"], SOURCE,
+                "SELECT entity_id,slot_start_utc,temperature_c,recorded_at_utc,source FROM " + TABLE +
+                " WHERE entity_id IN (%s,%s) AND source IN (%s,%s) AND slot_start_utc >=%s AND slot_start_utc <%s",
+                (entities["room"], entities["outdoor"], SOURCE, BRIDGED_SOURCE,
                  start.replace(tzinfo=None), end.replace(tzinfo=None)),
             )
             rows = cur.fetchall()
@@ -71,7 +72,7 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
         by_entity = {entities[k]: k for k in LIMITS}
         for row in rows:
             key = by_entity.get(row["entity_id"])
-            if key is None:
+            if key is None or row["source"] not in (SOURCE, BRIDGED_SOURCE):
                 continue
             t, published = utc(row["slot_start_utc"]), utc(row["recorded_at_utc"])
             if not (start <= t < end and t == floor(t) and t + SLOT <= published <= now):
@@ -86,6 +87,7 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
             by_slot.setdefault(t, {})[key] = {
                 "value_c": value, "slot_start_utc": iso(t), "recorded_at_utc": iso(published),
                 "late": published > t + 2 * SLOT,
+                "source": row["source"], "bridged": row["source"] == BRIDGED_SOURCE,
             }
         for key, channel in channels.items():
             present = [v[key] for t, v in sorted(by_slot.items()) if key in v]

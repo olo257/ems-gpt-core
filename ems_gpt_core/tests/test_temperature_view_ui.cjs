@@ -18,7 +18,10 @@ const baseline={contract:"CORE_TEMPERATURE_VIEW_V1",source:"HA_RECORDER_TIME_WEI
   channels:{room:{latest:read(21.3,expected),entity_id:"sensor.room",available:4,expected:4,missing:0,late:0},
   outdoor:{latest:read(0,expected),entity_id:"sensor.outdoor",available:4,expected:4,missing:0,late:0}},
   quarters:[{slot_start_utc:expected,room:read(21.3,expected),outdoor:read(0,expected)}]};
+const recovered={...read(21.3,expected),bridged:true,source:"HA_RECORDER_5MIN_BRIDGED_V1"};
 const variants=[
+  ["bridged",{...baseline,channels:{...baseline.channels,room:{...baseline.channels.room,latest:recovered}},
+    quarters:[{slot_start_utc:expected,room:recovered,outdoor:read(0,expected)}]},["21,30 °C","0,00 °C","Wszystkie oczekiwane","Kwadrans",false]],
   ["complete",baseline,["21,30 °C","0,00 °C","Wszystkie oczekiwane", "Kwadrans", false]],
   ["mismatch",{...baseline,status:"GAPS",recovery_status:"GAPS_REMAIN",channels:{...baseline.channels,outdoor:{...baseline.channels.outdoor,latest:read(4.2,older,true),missing:3,available:1,late:1}},quarters:[{slot_start_utc:expected,room:read(21.3,expected),outdoor:null}]},["21,30 °C","4,20 °C","różnych kwadransów","opóźniony",false]],
   ["unavailable",{...baseline,status:"UNAVAILABLE",recovery_status:"UNKNOWN",channels:{},quarters:[]},["—","—","Brak dostępu","Brak potwierdzonego",false]],
@@ -38,6 +41,7 @@ function node(){const classes=new Set();return {textContent:"",hidden:true,child
       assert.equal(call,1);assert.equal(ids.stRoomValue.textContent,want[0]);assert.equal(ids.stOutdoorValue.textContent,want[1]);
       assert(ids.stStatus.textContent.includes(want[2]));assert(ids.stOutdoorSlot.textContent.includes(want[3]));
       if(ids.legacyRoomCard)assert.equal(ids.legacyRoomCard.hidden,!want[4]);
+      if(name==="bridged"){assert(ids.stRoomPublished.textContent.includes("odzysk 5 min"));assert(ids.stRows.children[0].children[1].textContent.includes("odzysk 5 min"))}
       if(name==="mismatch"){assert.equal(ids.stRows.children[0].children[2].textContent,"Brak");assert(ids.stOutdoorSlot.classList.contains("st-warning"))}
       if(name==="networkError")assert(ids.stWindow.textContent.includes("Nie można ustalić"));
       console.log(name,"PASS");

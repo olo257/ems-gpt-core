@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock
-from temperature_view import read_temperature_view, SOURCE, TABLE
+from temperature_view import read_temperature_view, SOURCE, BRIDGED_SOURCE, TABLE
 
 AT = datetime(2026, 12, 29, 22, tzinfo=timezone.utc)
 Q = timedelta(minutes=15)
@@ -10,7 +10,7 @@ IDS = {"room": "sensor.room", "outdoor": "sensor.outdoor"}
 
 def row(key, slot, value, delay=2):
     return {"entity_id": IDS[key], "slot_start_utc": slot.replace(tzinfo=None),
-            "temperature_c": value, "recorded_at_utc": (slot+Q+timedelta(minutes=delay)).replace(tzinfo=None)}
+            "temperature_c": value, "source":SOURCE, "recorded_at_utc": (slot+Q+timedelta(minutes=delay)).replace(tzinfo=None)}
 
 
 def database(rows=(), *, fail=False):
@@ -49,7 +49,7 @@ class TemperatureViewTests(TestCase):
         sql, params = cur.execute.call_args.args
         self.assertTrue(sql.startswith("SELECT "))
         self.assertIn(TABLE, sql)
-        self.assertEqual(params, (IDS["room"], IDS["outdoor"], SOURCE,
+        self.assertEqual(params, (IDS["room"], IDS["outdoor"], SOURCE, BRIDGED_SOURCE,
                                    AT.replace(tzinfo=None), (AT+4*Q).replace(tzinfo=None)))
         self.assertEqual(cur.execute.call_count, 1)
 
@@ -98,6 +98,14 @@ class TemperatureViewTests(TestCase):
         self.assertEqual(p["status"], "OK")
         self.assertEqual(len(p["quarters"]), 96)
         self.assertEqual(p["window_start_utc"], start.isoformat())
+
+    def test_bridged_source_visible_and_unrecognized_rejected(self):
+        rows = [dict(row("room", AT, 21), source=BRIDGED_SOURCE),
+                dict(row("outdoor", AT, 4), source="BOGUS")]
+        p, _, _ = self.run_view(rows)
+        self.assertEqual(p["quarters"][0]["room"]["source"], BRIDGED_SOURCE)
+        self.assertTrue(p["quarters"][0]["room"]["bridged"])
+        self.assertIsNone(p["quarters"][0]["outdoor"])
 
 
     def test_javascript_panel_contract(self):
