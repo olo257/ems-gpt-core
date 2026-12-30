@@ -53,6 +53,12 @@ class TemperatureViewTests(TestCase):
                                    AT.replace(tzinfo=None), (AT+4*Q).replace(tzinfo=None)))
         self.assertEqual(cur.execute.call_count, 1)
 
+    def test_estimate_has_explicit_provenance(self):
+        rows = [dict(row("outdoor", AT, 5.25), source="NEIGHBOR_MEAN_15M_V1")]
+        p, _, _ = self.run_view(rows)
+        self.assertEqual(p["quarters"][0]["outdoor"]["source"], "NEIGHBOR_MEAN_15M_V1")
+        self.assertEqual(p["channels"]["outdoor"]["estimated"], 1)
+
     def test_gaps_and_misaligned_latest_no_false_fallback(self):
         rows = [row("room", AT+3*Q, 23), row("outdoor", AT, 4)]
         p, _, _ = self.run_view(rows)
