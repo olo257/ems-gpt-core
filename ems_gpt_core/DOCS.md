@@ -665,3 +665,23 @@ opublikowano ponad 15 minut po zamknięciu kwadransa; to ślad
 opóźnionego zapisu, nie dowód przyczyny przerwy. Dane przed aktywacją
 nie są zaliczane do wspólnego pokrycia. Panel pokazuje ostatnie
 osiem kwadransów, API do 96. Brak ingerencji w odzyskiwanie i sterowanie.
+
+
+### Odzysk krótkich przerw temperatury
+Core pozostaje jedynym producentem wspólnych temperatur po aktywacji; HP
+odtwarza samodzielnie wyłącznie starszą historię salonu. Jeśli prawidłowy
+stan jest ciągły, obowiązuje dotychczasowa metoda i brak limitu wieku raportu.
+Wyłącznie dla jawnych stanów unknown/unavailable łącznie do 120 s, w całości
+wewnątrz kwadransa, wymagane są stała zgodna temperatura na granicach przerwy
+i w całym obserwowanym przedziale oraz trzy rodzime statystyki Recorder
+5 min: zgodne mean/min/max (tolerancja 1e-6 °C), bez braków i duplikatów.
+Długie przerwy, brak granicy, błędna jednostka, konflikty i zmiany temperatury
+nie są uzupełniane. Nie ma interpolacji ani nowych danych z energii.
+Wiersz kanoniczny z odzysku ma źródło HA_RECORDER_5MIN_BRIDGED_V1; zarówno
+Core, jak i HP czytają to źródło oraz HA_RECORDER_TIME_WEIGHTED_V1.
+W starszej historii HP źródła to HA_ROOM_RECORDER_5MIN_BRIDGED i
+HA_ROOM_RECORDER_HOUR_BRIDGED (godzina tylko przy komplecie czterech
+kwadransów statystycznych i zgodnej natywnej średniej godzinowej).
+Wdrażać najpierw HP 0.5.16, następnie Core 0.41.11, aby czytelnik rozpoznawał
+nowe źródło zanim producent zacznie je zapisywać. Bez zmian schematu, GRANT,
+wcześniejszych rekordów, prognoz ani konfiguracji sterowania.

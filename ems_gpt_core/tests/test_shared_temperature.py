@@ -162,3 +162,69 @@ class CanonicalTests(TestCase):
                     return dict(self.result.fetchone())
             count=temperature_counts(Cursor(),profile,[day],now,publication)[day]
             self.assertEqual(count,{"qualifying_now":3,"qualifying_at_publication":2})
+
+class ShortGapRecoveryTests(TestCase):
+    def events(self, value=21.5, gap=64, state="unavailable"):
+        return [(START-timedelta(days=40),value),
+                (START+timedelta(seconds=588),state),
+                (START+timedelta(seconds=588+gap),value)]
+
+    def evidence(self,value=21.5):
+        return {t.millis(START)+i*300000:(value,value,value) for i in range(3)}
+
+    def test_explicit_availability_and_invalid_value_distinguished(self):
+        for state_value,expected in (("unavailable","unavailable"),("unknown","unknown"),("nan",None),("99",None)):
+            payload=[[state("room",START,21.5),state("room",START+timedelta(seconds=1),state_value)]]
+            events=t.parse_history(payload,ENTITIES,START,START+t.SLOT)["sensor.room"]
+            self.assertEqual(events[-1][1],expected)
+            self.assertIsNone(t.quarter_mean(events,START))
+
+    def test_certified_gap_is_inserted_with_source_and_other_sensor_unchanged(self):
+        db=FakeDatabase()
+        reader=Mock(return_value={"sensor.room":self.events(),"sensor.outdoor":[(START,2)]})
+        stats=Mock(return_value={"sensor.room":self.evidence()})
+        w=t.TemperatureWorker(db=db,token="test",options=OPT,log=Mock(),
+            clock=lambda:START+t.SLOT+t.GRACE,reader=reader,statistics_reader=stats)
+        self.assertEqual(w.tick(),{"enabled":True,"inserted":2,"bridged":1,"missing":0})
+        self.assertEqual(db.rows["sensor.room",t.sqltime(START)],21.5)
+        self.assertEqual(db.rows["sensor.outdoor",t.sqltime(START)],2)
+        insert_sources={p[0]:p[3] for sql,p in db.statements if sql.startswith("INSERT")}
+        self.assertEqual(insert_sources,{"sensor.room":t.BRIDGED_SOURCE,"sensor.outdoor":t.SOURCE})
+        self.assertIn(t.BRIDGED_SOURCE,db.projections[-1][1])
+        self.assertEqual(w.tick()["inserted"],0)
+        stats.assert_called_once()
+
+    def test_bad_evidence_or_long_open_or_changed_gap_stays_missing(self):
+        for reason in ("long","open","bad_state","change","missing","varying","boundary","multiple","stats_failure"):
+            with self.subTest(reason=reason):
+                ev=self.events();evidence=self.evidence()
+                if reason=="long":ev=self.events(gap=121)
+                if reason=="open":ev.pop()
+                if reason=="bad_state":ev=self.events(state=None)
+                if reason=="change":ev[-1]=(ev[-1][0],22)
+                if reason=="missing":evidence.pop(t.millis(START))
+                if reason=="varying":evidence[t.millis(START)]=(21.5,21.4,21.6)
+                if reason=="boundary":ev.pop(0)
+                if reason=="multiple":ev.extend([(START+timedelta(seconds=700),"unknown"),(START+timedelta(seconds=757),21.5)])
+                db=FakeDatabase()
+                stats=Mock(return_value={"sensor.room":evidence})
+                if reason=="stats_failure":stats.side_effect=ValueError("stats unavailable")
+                w=t.TemperatureWorker(db=db,token="test",options=OPT,log=Mock(),
+                    clock=lambda:START+t.SLOT+t.GRACE,reader=Mock(return_value={"sensor.room":ev,"sensor.outdoor":[(START,2)]}),
+                    statistics_reader=stats)
+                self.assertEqual(w.tick(),{"enabled":True,"inserted":1,"bridged":0,"missing":1})
+                self.assertNotIn(("sensor.room",t.sqltime(START)),db.rows)
+
+    def test_statistics_parser_rejects_duplicate_wrong_scope_and_alignment(self):
+        def row(at):
+            return dict(start=at.isoformat(),end=(at+timedelta(minutes=5)).isoformat(),
+                        mean=21.5,min=21.5,max=21.5)
+        def payload(ids):
+            return {"service_response":{"statistics":ids}}
+        valid=[row(START+timedelta(minutes=5*i)) for i in range(3)]
+        self.assertEqual(t.parse_statistics(payload({"sensor.room":valid}),["sensor.room"],START,START+t.SLOT),
+                         {"sensor.room":self.evidence()})
+        for bad in ({"sensor.room":valid+[valid[0]]},{"sensor.other":valid},
+                    {"sensor.room":[row(START+timedelta(seconds=1))]}):
+            with self.assertRaises(ValueError):
+                t.parse_statistics(payload(bad),["sensor.room"],START,START+t.SLOT)

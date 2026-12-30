@@ -1,3 +1,8 @@
+## 0.41.11
+- Odzysk wyłącznie krótkiej, jawnej niedostępności temperatury: maksymalnie 120 s łącznie w kwadransie, potwierdzony stały pomiar przed i po oraz trzy kompletne statystyki 5 min (mean/min/max zgodne).
+- Odrębne źródło odzyskanych kwadransów, wspólny odczyt Core/HP i oznaczenie w WebUI. Brak zmian istniejących pomiarów, prognoz i sterowania.
+- Brak limitu wieku prawidłowej stałej temperatury; długie, otwarte, niespójne przerwy i błędne jednostki pozostają lukami.
+
 ## 0.41.10
 - Jednolity panel wspólnych temperatur Core/HP: źródło, czas kwadransa i jego publikacji, pokrycie 24 h, osobne luki i opóźnione zapisy dla obu czujników.
 - Nowy GET /api/temperatures, tylko SELECT z istniejącej tabeli. Brak uprawnień odróżniony od rzeczywistych luk; bez starych wartości udających aktualne.
