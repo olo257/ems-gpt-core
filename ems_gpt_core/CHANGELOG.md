@@ -1,3 +1,7 @@
+## 0.41.12
+
+- Odzysk pojedynczego brakującego kwadransa temperatury ze średniej dwóch bezpośrednio sąsiadujących pomiarów Recorder; jawne oznaczenie szacunku. Bez zmian planera, silnika i sterowania.
+
 ## 0.41.11
 
 - Remove shared temperature panel from Core WebUI only; canonical storage, recovery and read-only API remain unchanged.

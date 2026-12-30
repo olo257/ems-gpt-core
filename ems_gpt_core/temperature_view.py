@@ -6,6 +6,7 @@ UTC = timezone.utc
 SLOT = timedelta(minutes=15)
 GRACE = timedelta(minutes=2)
 SOURCE = "HA_RECORDER_TIME_WEIGHTED_V1"
+ESTIMATED_SOURCE = "NEIGHBOR_MEAN_15M_V1"
 TABLE = "ems_gpt_core_temperature_15"
 CONTRACT = "CORE_TEMPERATURE_VIEW_V1"
 LIMITS = {"room": (-5, 55), "outdoor": (-50, 55)}
@@ -27,7 +28,7 @@ def iso(value):
 
 
 def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Warsaw"):
-    """Report only confirmed, due UTC quarters. No mutation or guessing.
+    """Report due UTC quarters, distinguishing direct and estimated values. No mutation.
 
     Late publication (>15 min after quarter end) is evidence of delayed
     availability, not proof of the cause or of a new physical sensor report.
@@ -40,7 +41,7 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
     expected = int((end - start) / SLOT)
     channels = {
         key: {"entity_id": entities.get(key), "latest": None, "expected": expected,
-              "available": None, "missing": None, "late": None}
+              "available": None, "missing": None, "late": None, "estimated": None}
         for key in LIMITS
     }
     out = {
@@ -61,8 +62,8 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
             raise ValueError("invalid temperature mapping")
         with db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT entity_id,slot_start_utc,temperature_c,recorded_at_utc FROM " + TABLE +
-                " WHERE entity_id IN (%s,%s) AND source=%s AND slot_start_utc >=%s AND slot_start_utc <%s",
+                "SELECT entity_id,slot_start_utc,temperature_c,recorded_at_utc,source FROM " + TABLE +
+                " WHERE entity_id IN (%s,%s) AND source IN (%s,'NEIGHBOR_MEAN_15M_V1') AND slot_start_utc >=%s AND slot_start_utc <%s",
                 (entities["room"], entities["outdoor"], SOURCE,
                  start.replace(tzinfo=None), end.replace(tzinfo=None)),
             )
@@ -70,6 +71,9 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
         by_slot = {}
         by_entity = {entities[k]: k for k in LIMITS}
         for row in rows:
+            source = row.get("source", SOURCE)
+            if source not in (SOURCE, ESTIMATED_SOURCE):
+                continue
             key = by_entity.get(row["entity_id"])
             if key is None:
                 continue
@@ -85,12 +89,14 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
                 continue
             by_slot.setdefault(t, {})[key] = {
                 "value_c": value, "slot_start_utc": iso(t), "recorded_at_utc": iso(published),
-                "late": published > t + 2 * SLOT,
+                "late": published > t + 2 * SLOT, "source": source,
+                "estimated": source == ESTIMATED_SOURCE,
             }
         for key, channel in channels.items():
             present = [v[key] for t, v in sorted(by_slot.items()) if key in v]
             channel.update(latest=present[-1] if present else None, available=len(present),
-                           missing=expected-len(present), late=sum(v["late"] for v in present))
+                           missing=expected-len(present), late=sum(v["late"] for v in present),
+                           estimated=sum(v["estimated"] for v in present))
         for i in range(expected):
             t = start + i * SLOT
             out["quarters"].append({"slot_start_utc": iso(t), **{k: by_slot.get(t, {}).get(k) for k in LIMITS}})
@@ -102,5 +108,5 @@ def read_temperature_view(db, cutover, entities, now, timezone_name="Europe/Wars
         # fabricated coverage when a connection/permission/row fault occurs.
         out.update(status="UNAVAILABLE", recovery_status="UNKNOWN", quarters=[])
         for channel in channels.values():
-            channel.update(latest=None, available=None, missing=None, late=None)
+            channel.update(latest=None, available=None, missing=None, late=None, estimated=None)
     return out

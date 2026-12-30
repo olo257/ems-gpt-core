@@ -1,7 +1,8 @@
 """Canonical closed UTC quarter temperatures, owned by Core.
 
 Recorder's boundary state plus all transitions define a time-weighted mean.
-No report-age expiry, interpolation, or filling an unavailable interval.
+No report-age expiry. A single missing closed quarter may be recovered
+from two adjacent direct Recorder quarters, with explicit estimated provenance.
 Independent from technical telemetry and device control.
 """
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ SLOT = timedelta(minutes=15)
 GRACE = timedelta(minutes=2)
 LOOKBACK = timedelta(days=7)
 SOURCE = "HA_RECORDER_TIME_WEIGHTED_V1"
+ESTIMATED_SOURCE = "NEIGHBOR_MEAN_15M_V1"
 TABLE = "ems_gpt_core_temperature_15"
 LIMITS = {"room": (-5, 55), "outdoor": (-50, 55)}
 SCHEMA = """CREATE TABLE IF NOT EXISTS ems_gpt_core_temperature_15 (
@@ -126,6 +128,19 @@ def quarter_mean(events, start):
     return fsum(parts) / 900
 
 
+def neighbor_mean(rows, start, limits):
+    """Only immediate, directly measured neighbors; never chain estimates."""
+    direct = {}
+    for row in rows:
+        t = row["slot_start_utc"]
+        v = row["temperature_c"]
+        if (row["source"] == SOURCE and type(v) in (float, int)
+                and isfinite(v) and limits[0] <= v <= limits[1]):
+            direct[t] = v
+    a, b = direct.get(sqltime(start-SLOT)), direct.get(sqltime(start+SLOT))
+    return fsum((a,b))/2 if a is not None and b is not None else None
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise ValueError("Recorder redirect denied")
@@ -181,6 +196,7 @@ class TemperatureWorker:
                 older = [x for x in older if x > self.cursor] + [x for x in older if x <= self.cursor]
             order = [newest, *older[:5]]
         inserted = 0
+        unresolved = []
         for hour in order:
             if hour != order[0]:
                 self.cursor = hour
@@ -192,6 +208,7 @@ class TemperatureWorker:
                     for t,eid in missing[hour]:
                         v = quarter_mean(events.get(eid,[]),t)
                         if v is None:
+                            unresolved.append((t,eid))
                             continue
                         # Duplicate primary keys are idempotent, no overwrite.
                         cur.execute("INSERT INTO "+TABLE+
@@ -202,6 +219,27 @@ class TemperatureWorker:
                 inserted += batch_count
             except Exception:
                 self.log.warning("Quarter temperature recovery window failed; retry scheduled")
+        # Run after direct recovery, including both sides across hour boundaries.
+        # At cutover or newest closed quarter, wait rather than extrapolate.
+        estimated = 0
+        if unresolved:
+            with self.db() as conn, conn.cursor() as cur:
+                for t,eid in unresolved:
+                    if t-SLOT < self.start or t+SLOT >= end:
+                        continue
+                    cur.execute("SELECT slot_start_utc,temperature_c,source FROM "+TABLE+
+                                " WHERE entity_id=%s AND source=%s AND slot_start_utc IN (%s,%s)",
+                                (eid,SOURCE,sqltime(t-SLOT),sqltime(t+SLOT)))
+                    limits = LIMITS[next(k for k,v in self.entities.items() if v==eid)]
+                    v = neighbor_mean(cur.fetchall(),t,limits)
+                    if v is None:
+                        continue
+                    cur.execute("INSERT INTO "+TABLE+
+                        " (entity_id,slot_start_utc,temperature_c,source,recorded_at_utc)"
+                        " VALUES (%s,%s,%s,%s,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE entity_id=entity_id",
+                        (eid,sqltime(t),v,ESTIMATED_SOURCE))
+                    estimated += max(0,cur.rowcount)
+        inserted += estimated
         # Present canonical data to existing planning code. Never alter already
         # recorded temperatures, nor the energy/actual_recorded_at evidence.
         with self.db() as conn, conn.cursor() as cur:
@@ -212,7 +250,7 @@ class TemperatureWorker:
                 WHERE t.entity_id=%s AND t.source=%s AND t.slot_start_utc >=%s
                   AND t.slot_start_utc <%s AND s.actual_temperature_c IS NULL""",
                 (self.entities["outdoor"], SOURCE, sqltime(start), sqltime(end)))
-        return {"enabled": True,"inserted":inserted,"missing":max(0,sum(map(len,missing.values()))-inserted)}
+        return {"enabled": True,"inserted":inserted,"estimated":estimated,"missing":max(0,sum(map(len,missing.values()))-inserted)}
 
     def loop(self):
         if self.start is None:
