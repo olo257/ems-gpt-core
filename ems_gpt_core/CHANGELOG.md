@@ -1,3 +1,7 @@
+## 0.41.11
+
+- Remove shared temperature panel from Core WebUI only; canonical storage, recovery and read-only API remain unchanged.
+
 ## 0.41.10
 - Jednolity panel wspólnych temperatur Core/HP: źródło, czas kwadransa i jego publikacji, pokrycie 24 h, osobne luki i opóźnione zapisy dla obu czujników.
 - Nowy GET /api/temperatures, tylko SELECT z istniejącej tabeli. Brak uprawnień odróżniony od rzeczywistych luk; bez starych wartości udających aktualne.
