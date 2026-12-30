@@ -93,11 +93,11 @@ class WebUiContractTests(unittest.TestCase):
         self.assertIn("e.key==='Escape'", HTML)
         self.assertIn("if(e.target===todoModal)closeTodo()", HTML)
 
-    def test_shared_temperature_panel_uses_canonical_api(self):
-        self.assertIn('id="sharedTemperaturePanel"', HTML)
+    def test_shared_temperature_api_remains_without_panel(self):
+        self.assertNotIn('id="sharedTemperaturePanel"', HTML)
         for key in ("stRoomSlot","stOutdoorSlot","stRoomCoverage","stOutdoorCoverage","stRecovery","stRows"):
-            self.assertIn('id="'+key+'"', HTML)
-        self.assertIn('fetch("./api/temperatures"', HTML)
+            self.assertNotIn('id="'+key+'"', HTML)
+        self.assertNotIn('fetch("./api/temperatures"', HTML)
         self.assertIn('path.endswith("/api/temperatures")', API)
         self.assertIn("['actual_temperature_c','Temp. zewn. °C']", HTML)
         self.assertNotIn("['actual_temperature_c','Temp. ogród']", HTML)

@@ -31,53 +31,11 @@
 .performance-chart{min-width:0}.performance-chart canvas{display:block;width:100%;height:175px}
 .performance-card summary{cursor:pointer;font-weight:600}.performance-card select{max-width:100%}
 @media(max-width:700px){.performance-charts{grid-template-columns:1fr}}
-.shared-temp{margin:12px 0;min-width:0;box-sizing:border-box}
-.shared-temp h2{margin:0 0 8px;font-size:1.15rem}
-.shared-temp .st-state{margin:6px 0;font-weight:600;overflow-wrap:anywhere}
-.shared-temp .st-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
-.shared-temp .st-tile{min-width:0;border:1px solid currentColor;border-color:var(--line,#24405d);border-radius:10px;padding:12px}
-.shared-temp .st-tile h3{margin:0 0 6px;font-size:.95rem;font-weight:600}
-.shared-temp .st-tile strong{display:block;font-size:1.9rem;font-variant-numeric:tabular-nums;margin:4px 0}
-.shared-temp p{margin:5px 0;font-size:.85rem;overflow-wrap:anywhere}
-.shared-temp .st-muted{color:var(--muted,#aac1da)}
-.shared-temp .st-warning{color:var(--amber,#ffcf70);font-weight:600}
-.shared-temp .st-table-wrap{overflow-x:auto;max-width:100%;margin:12px 0}
-.shared-temp .st-table{width:100%;min-width:0;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.85rem}
-.shared-temp .st-table caption{text-align:left;font-weight:600;padding:6px 0}
-.shared-temp .st-table th,.shared-temp .st-table td{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line,#24405d);white-space:nowrap}
-.shared-temp .st-table td.st-missing{font-weight:600}
-@media(max-width:580px){.shared-temp .st-grid{grid-template-columns:1fr}}
 [hidden]{display:none!important}
 
 </style></head><body><div class='wrap'><header><img src='icon.png'><div><h1>EMS-GPT Core</h1><div style='color:#8ea7c4'>Niezależny silnik planowania i analityki energii</div></div></header><br><div class='grid'>
 <div class='card'><div class='label'>Stan aplikacji</div><div id='appStatus' class='value warn'>URUCHAMIANIE</div><div id='applicationStatus' class='hint'>Wersja: … · uruchomiono: oczekiwanie</div></div><div class='card'><div class='label'>MariaDB</div><div id='db' class='value'>…</div></div><div class='card'><div class='label'>Dane z HA</div><div id='ha' class='value'>…</div></div><div id='executorCard' class='card clickable'><div class='label'>Wykonawca · kliknij, aby sterować</div><div id='executor' class='value warn'>…</div><div id='executorActions' class='executor-actions'><button id='executorLive' class='apply'>Włącz PRODUKCJĘ</button> <button id='executorOff' class='danger'>Wyłącz</button><div id='executorMessage' class='hint'></div></div></div></div><br>
-<section class="card shared-temp" id="sharedTemperaturePanel" aria-labelledby="stTitle">
-  <h2 id="stTitle">Wspólne temperatury · 15 min</h2>
-  <p id="stStatus" role="status" class="st-state">Oczekiwanie na odczyt…</p>
-  <div class="st-grid">
-    <article class="st-tile">
-      <h3>Salon</h3><strong id="stRoomValue">—</strong>
-      <p id="stRoomSlot">Brak odczytu</p><p id="stRoomPublished">—</p>
-      <p id="stRoomEntity" class="st-muted">—</p>
-      <p id="stRoomCoverage">—</p><p id="stRoomLate">—</p>
-    </article>
-    <article class="st-tile">
-      <h3>Temperatura zewnętrzna</h3><strong id="stOutdoorValue">—</strong>
-      <p id="stOutdoorSlot">Brak odczytu</p><p id="stOutdoorPublished">—</p>
-      <p id="stOutdoorEntity" class="st-muted">—</p>
-      <p id="stOutdoorCoverage">—</p><p id="stOutdoorLate">—</p>
-    </article>
-  </div>
-  <p id="stRecovery" class="st-state">Odzyskiwanie: —</p>
-  <p id="stWindow" class="st-muted">—</p>
-  <p id="stSource" class="st-muted">Źródło: Core · Recorder HA · średnia ważona czasem</p>
-  <div class="st-table-wrap"><table class="st-table">
-    <caption>Ostatnie zamknięte kwadranse (początek przedziału)</caption>
-    <thead><tr><th scope="col">Czas lokalny</th><th scope="col">Salon (°C)</th><th scope="col">Zewnętrzna (°C)</th></tr></thead>
-    <tbody id="stRows"><tr><td colspan="3">Oczekiwanie na dane</td></tr></tbody>
-  </table></div>
-  <p class="st-muted">Odczyt po zamknięciu kwadransa z 2-minutowym buforem. Niezmienna, potwierdzona temperatura nie jest luką. Opóźniony zapis: ponad 15 minut po zamknięciu.</p>
-</section>
+
 
 <div id='performancePanel' class='card performance-card' aria-labelledby='perfTitle'><div class='performance-top'><div><h2 id='perfTitle' class='label' style='margin:0'>Wydajność EMS-GPT</h2><div id='perfBackend' class='value warn'>Oczekiwanie na dane</div><div id='perfReason' class='hint'></div></div><div id='perfStatus' class='hint' role='status'>Monitor uruchamia się</div></div>
 <div class='performance-grid'><div class='performance-cell'><div class='label'>CPU procesu EMS</div><strong id='perfCpu'>—</strong><div class='hint'>100% = jeden rdzeń</div></div><div class='performance-cell'><div class='label'>RAM procesu EMS</div><strong id='perfRam'>—</strong><div class='hint'>Pamięć rezydentna (RSS)</div></div><div class='performance-cell'><div class='label'>System widoczny w kontenerze</div><strong id='perfSystem'>—</strong><div class='hint'>CPU wszystkich rdzeni · RAM</div></div><div class='performance-cell'><div class='label'>Ostatni przebieg planera</div><strong id='perfPlan'>—</strong><div id='perfPlanStatus' class='hint'></div></div></div>
@@ -406,92 +364,4 @@ async function tick(){const appStatus=document.getElementById('appStatus');try{c
   refresh();setInterval(()=>{if(document.visibilityState==='visible')refresh()},15000);
 })();
 </script>
-<script>
-/* Identical read-only shared temperature presentation used by both apps. */
-(function sharedTemperaturePanel(){
-  const el=id=>document.getElementById(id);
-  const panel=el("sharedTemperaturePanel");
-  if(!panel)return;
-  let busy=false;
-  const put=(id,value,warning=false)=>{
-    const node=el(id);if(!node)return;
-    node.textContent=value;
-    node.classList.toggle("st-warning",warning);
-  };
-  const labels={OK:"Wszystkie oczekiwane kwadranse dostępne",GAPS:"Brakuje oczekiwanych kwadransów",
-    LEGACY:"Wspólny zapis nie jest aktywowany — dane historyczne pozostają w dotychczasowym formacie",
-    WAITING:"Oczekiwanie na pierwszy zamknięty kwadrans",UNAVAILABLE:"Brak dostępu do wspólnych temperatur"};
-  const recovery={NO_GAPS:"Nie ma oczekiwanych luk",GAPS_REMAIN:"Pozostały luki w odczycie kwadransów",
-    UNKNOWN:"Nie można ocenić — odczyt niedostępny",NOT_APPLICABLE:"Jeszcze nie dotyczy"};
-  const fmt=v=>typeof v==="number"&&Number.isFinite(v)?v.toLocaleString("pl-PL",{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
-  const count=v=>Number.isInteger(v)?String(v):"—";
-  function show(data){
-    let tz=data.timezone||"Europe/Warsaw";
-    const date=v=>{
-      if(!v||!Number.isFinite(Date.parse(v)))return "—";
-      try{return new Date(v).toLocaleString("pl-PL",{timeZone:tz,day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",timeZoneName:"short"});}
-      catch{return "—";}
-    };
-    const status=labels[data.status]?data.status:"UNAVAILABLE";
-    const warning=status==="GAPS"||status==="UNAVAILABLE";
-    const legacy=status==="LEGACY"||(status==="WAITING"&&data.cutover_utc&&data.checked_at_utc&&Date.parse(data.checked_at_utc)<Date.parse(data.cutover_utc));
-    // HP's previous minute-temperature tiles are explicitly legacy. Never show
-    // them as a substitute for missing shared data; Core has no legacy tiles.
-    for(const id of ["legacyRoomCard","legacyOutdoorCard"]){const node=el(id);if(node)node.hidden=!legacy;}
-    const r=data.channels?.room||{},o=data.channels?.outdoor||{};
-    const due=data.expected_slot_start_utc;
-    const different=r.latest&&o.latest&&r.latest.slot_start_utc!==o.latest.slot_start_utc;
-    const state=labels[status]+(different?" · Ostatnie temperatury pochodzą z różnych kwadransów":"");
-    put("stStatus",state,warning||Boolean(different));
-    put("stRecovery","Odzyskiwanie (obserwacja pokrycia): "+(recovery[data.recovery_status]||recovery.UNKNOWN),warning);
-    put("stWindow",data.expected_quarters>0?"Okno wspólne: "+date(data.window_start_utc)+" – "+date(data.window_end_utc)+
-      " · oczekiwane "+count(data.expected_quarters)+" kwadransów · sprawdzono "+date(data.checked_at_utc):
-      (data.cutover_utc?"Aktywacja: "+date(data.cutover_utc):status==="LEGACY"?"Brak aktywacji wspólnego zapisu":"Nie można ustalić okna wspólnego zapisu"));
-    put("stSource","Źródło: Core · Recorder HA · "+(data.source==="HA_RECORDER_TIME_WEIGHTED_V1"?"średnia ważona czasem":"odczyt niepotwierdzony"));
-    for(const [suffix,channel] of [["Room",r],["Outdoor",o]]){
-      const last=channel.latest,behind=Boolean(due&&(!last||last.slot_start_utc!==due));
-      put("st"+suffix+"Value",last?fmt(last.value_c)+" °C":"—",behind||status==="UNAVAILABLE");
-      put("st"+suffix+"Slot",last?(behind?"Ostatni potwierdzony (opóźniony) · ":"Kwadrans · ")+date(last.slot_start_utc):
-        due?"Brak potwierdzonego kwadransa":"Brak odczytu",behind);
-      put("st"+suffix+"Published",last?"Zapisano: "+date(last.recorded_at_utc)+(last.late?" · opóźniony zapis":""):"Zapisano: —",Boolean(last?.late));
-      put("st"+suffix+"Entity",channel.entity_id||"Czujnik: —");
-      put("st"+suffix+"Coverage","Pokrycie: "+count(channel.available)+" / "+count(channel.expected)+" · braki: "+count(channel.missing),
-        Number.isInteger(channel.missing)&&channel.missing>0);
-      put("st"+suffix+"Late","Opóźnione zapisy: "+count(channel.late),Number.isInteger(channel.late)&&channel.late>0);
-    }
-    const body=el("stRows");body.replaceChildren();
-    const rows=Array.isArray(data.quarters)?data.quarters.slice(-8):[];
-    if(!rows.length){
-      const tr=document.createElement("tr"),td=document.createElement("td");
-      td.colSpan=3;td.textContent=status==="UNAVAILABLE"?"Nie można odczytać danych":"Brak zamkniętych kwadransów";tr.appendChild(td);body.appendChild(tr);
-    }
-    for(const row of rows){
-      const tr=document.createElement("tr");
-      const time=document.createElement("td");time.textContent=date(row.slot_start_utc);tr.appendChild(time);
-      for(const key of ["room","outdoor"]){
-        const td=document.createElement("td"),v=row[key];td.textContent=v?fmt(v.value_c)+(v.late?" *":""):"Brak";
-        if(!v)td.className="st-missing st-warning";
-        else if(v.late)td.className="st-warning";
-        tr.appendChild(td);
-      }
-      body.appendChild(tr);
-    }
-  }
-  async function refresh(){
-    if(busy)return;
-    busy=true;
-    const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),10000);
-    try{
-      const response=await fetch("./api/temperatures",{cache:"no-store",credentials:"same-origin",signal:controller.signal});
-      if(!response.ok)throw Error("HTTP");
-      const data=await response.json();
-      if(data.contract!=="CORE_TEMPERATURE_VIEW_V1")throw Error("contract");
-      show(data);
-    }catch{show({status:"UNAVAILABLE",recovery_status:"UNKNOWN"});}
-    finally{clearTimeout(timeout);busy=false;}
-  }
-  refresh();setInterval(()=>{if(document.visibilityState==="visible")refresh()},30000);
-  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refresh()});
-})();
-</script></body></html>
+</body></html>
