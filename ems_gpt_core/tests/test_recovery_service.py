@@ -15,6 +15,7 @@ class MissingSlotCursor:
         self.slots = slots
         self.result = []
         self.rowcount = 0
+        self.restored = []
 
     def __enter__(self):
         return self
@@ -28,6 +29,11 @@ class MissingSlotCursor:
             self.result = [row for row in self.slots if not row.get("closed")]
         elif "FROM ems_gpt_telemetry_snapshots" in sql:
             self.result = [{"samples": 0}]
+        elif "JOIN ems_gpt_plan_stage_rows s ON s.slot_start=p.slot_start AND s.run_id=p.plan_run_id" in sql:
+            target = next(row for row in self.slots if row["slot_start"] == params[0])
+            assert not target.get("closed")
+            self.restored.append(params[0])
+            self.result = []
         elif "UPDATE ems_gpt_slots SET actual_recorded_at" in sql:
             target = next(row for row in self.slots if row["slot_start"] == params[0])
             if not target.get("closed"):
@@ -86,6 +92,7 @@ class RecoveryServiceTests(unittest.TestCase):
         self.assertEqual(service.close_finished_slots(), 4)
         self.assertEqual(service.close_finished_slots(), 0)
         self.assertTrue(all(row["closed"] for row in slots))
+        self.assertCountEqual(cursor.restored, [row["slot_start"] for row in slots])
 
     def test_same_source_and_target_do_not_open_database(self):
         service = build_recovery(RecoveryAdapters(

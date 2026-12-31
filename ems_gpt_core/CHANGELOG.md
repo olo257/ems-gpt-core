@@ -1,3 +1,8 @@
+## 0.41.16
+
+- Przy zamykaniu kwadransa (także po przerwie HA) zachowujemy wejścia prognozy z dokładnie tej zaakceptowanej partii planu, do której odwołuje się slot. Odświeżenia PV i zużycia pozostają roboczymi danymi otwartych slotów, a nie dowodem historycznym.
+- Bez wybierania nowszego planu, imputacji pomiarów, zmian zamkniętej historii, schematu SQL, PPD, sterowania lub fingerprintu planera. Niekompletne i nieprawidłowo opublikowane plany nadal podlegają kontroli HP.
+
 ## 0.41.15
 
 - Rozdzielono chwilę wystawienia partii CO 24/7 (bieżący kwadrans) od początku horyzontu planera energii (następny kwadrans). Planer używa poprawnej partii V12 bez zmiany definicji horyzontu ani cofania odcięcia dostępności pomiarów.
