@@ -11,7 +11,7 @@ import math
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-MODEL_VERSION = "COMPONENT_LOAD_V11"
+MODEL_VERSION = "COMPONENT_LOAD_V12"
 SLOT = timedelta(minutes=15)
 WIDE_FALLBACK_MINUTES = 120
 CONTINUOUS_CO_MODEL = "CONTINUOUS_CO_6H_24H_V1"
@@ -44,7 +44,10 @@ def continuous_co_context(rows, origin):
                 or not origin - timedelta(hours=24) <= when < origin
                 or recorded < when + SLOT or recorded > origin
                 or when.minute % 15 or when.second or when.microsecond
-                or row.get("plan_published") != 1 or row.get("heat_pump_window") != 1
+                # MariaDB persists heat_pump_window as text ("0"/"1").
+                # Match canonical numeric/text publication flags, never truthiness.
+                or row.get("plan_published") not in (1, "1")
+                or row.get("heat_pump_window") not in (1, "1")
                 or row.get("actual_mode") != "OBSERVED"
                 or not str(row.get("execution_reason") or "").startswith("CORE_TELEMETRY_")):
             continue

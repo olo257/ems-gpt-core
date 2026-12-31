@@ -1,3 +1,8 @@
+## 0.41.14
+
+- `COMPONENT_LOAD_V12`: poprawka zgodności flagi `heat_pump_window` z rzeczywistym typem MariaDB (tekst `"1"` lub liczba `1`). Nieznane, puste i wyłączone flagi nadal nie kwalifikują pomiaru. Nowa wersja partii unieważnia fallback V11 w bieżącym kwadransie.
+- Regresja na reprezentacji produkcyjnej, z kontrolą rzeczywistych zer i opóźnionego zapisu. Bez zmiany wzoru, progów, logiki planera/PPD, schematu SQL i natywnego fingerprintu.
+
 ## 0.41.13
 
 - `COMPONENT_LOAD_V11`: niezależny model CO 24/7 `CONTINUOUS_CO_6H_24H_V1`. Średnie energii z 6 i 24 h, rzeczywiste zera, kontrola dostępności i pokrycia; bez wymogu zakończonych cykli. Łagodne przejście do średniej 24 h do horyzontu 12 h, także po północy.

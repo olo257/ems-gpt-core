@@ -44,6 +44,33 @@ class ContinuousCOTest(unittest.TestCase):
         self.assertAlmostEqual(context["mean_6h_kwh"], 23*.06/24)
         self.assertAlmostEqual(context["mean_24h_kwh"], (23*.06+72*.14)/96)
 
+    def test_production_text_flags_and_delayed_commit(self):
+        rows = history()
+        for row in rows:
+            row["heat_pump_window"] = "1"
+            row["actual_recorded_at"] += timedelta(seconds=15)
+        rows[-2]["actual_heating_consumed_kwh"] = 0
+        # The newest closed slot may not be available at the issuance cut.
+        report = continuous_co_context(rows, ORIGIN)
+        self.assertEqual(report["status"], "READY")
+        self.assertEqual(report["samples_6h"], 23)
+        self.assertEqual(report["samples_24h"], 95)
+        self.assertEqual(report["zero_samples_24h"], 1)
+        self.assertAlmostEqual(report["mean_6h_kwh"], 22*.06/23)
+
+    def test_noncanonical_text_flags_never_qualify(self):
+        for field in ("heat_pump_window", "plan_published"):
+            for value in ("0", "", None, "01", "off", "unknown", "2"):
+                with self.subTest(field=field,value=value):
+                    rows = history()
+                    rows[-2][field] = value
+                    report = continuous_co_context(rows, ORIGIN)
+                    self.assertEqual(report["samples_24h"], 95)
+        rows = history()
+        for row in rows:
+            row["heat_pump_window"] = row["plan_published"] = "1"
+        self.assertEqual(continuous_co_context(rows, ORIGIN)["status"], "READY")
+
     def test_recency_decays_in_elapsed_time_across_midnight(self):
         context = continuous_co_context(history(), ORIGIN)
         times = [ORIGIN+timedelta(hours=h) for h in (0, 6, 12, 18, 30, 47.75)]
@@ -125,7 +152,8 @@ class ContinuousCOTest(unittest.TestCase):
 
     def test_materialization_persists_qualified_current_context(self):
         cursor=MagicMock()
-        cursor.fetchall.side_effect=[[{"slot_start":ORIGIN,"forecast_load_kwh":.8}],history()]
+        cursor.fetchall.side_effect=[[{"slot_start":ORIGIN,"forecast_load_kwh":.8}],
+                                      [dict(r, heat_pump_window="1") for r in history()]]
         # A same-slot batch generated with the intermittent profile must
         # not suppress the first continuous CO forecast after a mode change.
         cursor.fetchone.return_value={"generated_at":ORIGIN,"last_slot":ORIGIN,

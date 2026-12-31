@@ -825,7 +825,7 @@ jej brak, pozostaje historyczna moc CO z dotychczasowego planera. Aktualny wiek
 profilu uwzględnia zmierzoną energię CO, bez odczytu decyzji/override'ów PPD.
 
 Dla skonfigurowanego trybu grzewczego CO 24 h z oknem 00:00–24:00 model
-`COMPONENT_LOAD_V11` zamiast sesji wyznacza osobny kontekst
+`COMPONENT_LOAD_V12` zamiast sesji wyznacza osobny kontekst
 `CONTINUOUS_CO_6H_24H_V1`. Używa zamkniętych, zaobserwowanych kwadransów
 opublikowanego okna CO (jawne zera włącznie), których pomiar zapisano nie
 wcześniej niż na końcu kwadransa i nie później niż w chwili wystawienia.

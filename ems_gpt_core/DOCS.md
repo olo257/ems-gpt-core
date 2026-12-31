@@ -413,12 +413,12 @@ z przebiegiem planera. Aktualizacja wejść i partii odbywa się w jednej transa
 Przy aktualizacji ceny RCE w tym samym kwadransie nowy horyzont wymusza nową
 partię. Zwykłe kolejne cykle schedulera w tym samym slocie nie przeliczają jej.
 
-### CO 24/7 — 0.41.13
+### CO 24/7 — 0.41.14
 
-`COMPONENT_LOAD_V11` wykrywa skonfigurowany całodobowy profil grzewczy
+`COMPONENT_LOAD_V12` wykrywa skonfigurowany całodobowy profil grzewczy
 (24 h, 00:00–24:00), nie zakłada całodobowej pracy sprężarki. W tej gałęzi
 `CONTINUOUS_CO_6H_24H_V1` bierze rzeczywistą energię CO, także poprawne zera
-podczas modulacji/CWU, z zamkniętych i dostępnych przed wystawieniem slotów.
+podczas modulacji/CWU, z zamkniętych i dostępnych przed wystawieniem slotów. Akceptuje kanoniczne flagi 1 oraz tekstowe `"1"` z MariaDB, odrzucając 0, NULL i nieznane wartości.
 Wymaga pokrycia 22/24 (6 h) i 87/96 (24 h) oraz świeżości do 30 min.
 Średnia 6 h przechodzi liniowo w średnią 24 h przez pierwsze 12 h horyzontu.
 Nie jest to prognoza pogody ani kalibracja termiczna budynku. Dowody partii
