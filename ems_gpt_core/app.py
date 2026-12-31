@@ -40,7 +40,7 @@ from temperature_view import read_temperature_view
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.16"
+APP_VERSION = "0.41.17"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -235,6 +235,9 @@ def run_planner(run_type="scheduled"):
     try:
         result = _PLANNER.run_planner(run_type)
         status = result.get("status", "UNKNOWN")
+        if result.get("run_id") and "daily_close_shortfalls" in result:
+            with LOCK:
+                STATE["daily_close_shortfalls"] = result["daily_close_shortfalls"]
         return result
     finally:
         try:

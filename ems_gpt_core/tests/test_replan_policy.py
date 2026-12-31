@@ -412,3 +412,40 @@ class SchedulerMinuteDispatchTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class ActiveBuyProgressTests(unittest.TestCase):
+    start = datetime(2026, 12, 31, 22, 45)
+
+    def check(self, minute=8, power=0, measured=18., stale=False, kind="BUY", **extra):
+        now = self.start + timedelta(minutes=minute)
+        active = dict(slot_start=self.start, buy_window=kind=="BUY",
+                      sale_window=kind=="SELL", plan_published=1,
+                      planned_battery_charge_kwh=1.215,
+                      soc_start_plan_pct=18., soc_end_plan_pct=26.1)
+        active.update(extra)
+        sample = dict(captured_at=now-timedelta(minutes=3 if stale else 0),
+                      soc_pct=measured, battery_charge_power_w=power,
+                      battery_discharge_power_w=0.)
+        return replan_reasons(now, self.start, self.start-timedelta(minutes=20),
+                              [active], sample, [], [], {})
+
+    def test_detects_actual_delayed_start_before_slot_closes(self):
+        result = self.check()
+        self.assertIn("ACTIVE_BUY_CHARGE_SHORTFALL",result["reasons"])
+        self.assertEqual(result["active_buy_progress"]["status"],"SHORTFALL")
+        self.assertGreater(result["active_buy_progress"]["projected_shortfall_kwh"],1.)
+        self.assertTrue(should_run_slot_replan(self.start+timedelta(minutes=8),self.start,
+                                               self.start-timedelta(minutes=20),True,result["reasons"]))
+
+    def test_healthy_power_target_and_startup_do_not_trigger(self):
+        for result in (self.check(power=4900, measured=22.3),
+                       self.check(measured=26.1), self.check(minute=2),
+                       self.check(kind="SELL"), self.check(planned_battery_charge_kwh=0.)):
+            self.assertNotIn("ACTIVE_BUY_CHARGE_SHORTFALL",result["reasons"])
+
+    def test_missing_stale_power_is_not_zero(self):
+        for result in (self.check(stale=True), self.check(power=None),
+                       self.check(power=float("nan"))):
+            self.assertEqual(result["active_buy_progress"]["status"],"WAITING_TELEMETRY")
+            self.assertNotIn("ACTIVE_BUY_CHARGE_SHORTFALL",result["reasons"])

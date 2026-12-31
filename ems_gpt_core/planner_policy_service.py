@@ -360,3 +360,128 @@ def solve_buy_policy(rows, *, initial_soc_pct, capacity_kwh, reserve_pct,
                 required=result['effective_required_soc_pcts'],promoted_indices=promoted,
                 expanded=expanded, economic_grid_feed=economic_slots,
                 original_buy_indices=[i for i,r in enumerate(original) if r['buy_window']])
+
+
+def optimistic_close_soc_caps(rows, *, initial_soc_pct, capacity_kwh,
+                              eta_c, max_power_kw, slot_minutes,
+                              max_grid_import_kw=12.0, soc_step_pct=0.1,
+                              max_soc_pct=100.0, **_):
+    """Upper bound, deliberately optimistic: no discharge and all priced
+    NEUTRAL slots may charge. Never count grid charge in a SELL window.
+
+    A bound below a historical target proves it cannot be achieved; a bound
+    above the target does NOT prove feasibility. The actual optimizer must
+    still verify any replacement floor and every flow.
+    """
+    quantum = capacity_kwh * soc_step_pct / 100
+    units = math.floor(initial_soc_pct / soc_step_pct + 1e-9)
+    maximum = math.floor(100 / soc_step_pct + 1e-9)
+    grid_cap = min(maximum, math.ceil(max_soc_pct / soc_step_pct - 1e-9))
+    charge_limit = max_power_kw * slot_minutes / 60
+    site_limit = max_grid_import_kw * slot_minutes / 60
+    caps = []
+    for row in rows:
+        load = float(row.get("forecast_load_kwh") or 0) + float(row.get("forecast_heat_pump_load_kwh") or 0)
+        pv = float(row.get("forecast_pv_total_kwh") or 0)
+        surplus, deficit = max(0., pv-load), max(0., load-pv)
+        pv_units = math.floor(min(charge_limit, surplus)*eta_c/quantum+1e-9)
+        best = units + pv_units
+        can_buy = not strict_database_bool(row.get("sale_window", False), "sale_window") and (
+            strict_database_bool(row.get("buy_window", False), "buy_window") or (
+                row.get("market_window") == "NEUTRAL" and row.get("price_buy_pln_kwh") is not None))
+        if can_buy:
+            all_units = math.floor(min(charge_limit, surplus + max(0., site_limit-deficit))
+                                   * eta_c / quantum + 1e-9)
+            best = max(best, min(grid_cap, units + all_units))
+        units = min(maximum, best)
+        caps.append(round(units*soc_step_pct, 8))
+    return caps
+
+
+def solve_buy_policy_with_daily_recovery(rows, *, daily_close_indices,
+                                         safety_required_soc_pcts, **params):
+    """First keep every original goal. Only provably unreachable economic
+    closes may be lowered, never the explicit technical safety requirements.
+
+    Re-use the exact same policy and solver. If an optimistic upper bound is
+    itself infeasible, bracket with a verified safety-only solution and search
+    upward, earliest missed deadline first. All other goals remain unchanged.
+    Every returned plan has passed the original full dispatch/replay contract.
+    """
+    requested = list(params["required_soc_pcts"])
+    safety = list(safety_required_soc_pcts)
+    if len(requested) != len(rows) or len(safety) != len(rows):
+        raise ValueError("DAILY_CLOSE_RECOVERY_LENGTH_MISMATCH")
+    closes = sorted(set(daily_close_indices))
+    if any(i < 0 or i >= len(rows) for i in closes):
+        raise ValueError("DAILY_CLOSE_RECOVERY_INDEX_INVALID")
+    if any(a+1e-9 < b for a,b in zip(requested,safety)):
+        raise ValueError("DAILY_CLOSE_RECOVERY_SAFETY_MISMATCH")
+    try:
+        result = solve_buy_policy(rows, **params)
+        return dict(result, daily_close_shortfalls=[])
+    except EnergyInfeasible:
+        caps = optimistic_close_soc_caps(rows, **params)
+        affected = [i for i in closes if requested[i] > safety[i]+1e-9
+                    and caps[i] + 1e-9 < requested[i]]
+        if not affected:
+            raise
+
+    trace = params.get("trace")
+    step = float(params.get("soc_step_pct", .1))
+    original_terminal = params["terminal_soc_pct"]
+    def solve(floors):
+        terminal = (min(original_terminal, floors[-1])
+                    if len(rows)-1 in affected else original_terminal)
+        return solve_buy_policy(rows, **dict(params, required_soc_pcts=floors,
+                                             terminal_soc_pct=terminal))
+
+    effective = list(requested)
+    for i in affected:
+        effective[i] = max(safety[i], caps[i])
+    try:
+        result = solve(effective)
+    except EnergyInfeasible:
+        # Exact feasibility can be lower than the optimistic bound because
+        # of load discharge, replay commitments and future hard constraints.
+        # Obtain a complete verified trajectory before probing higher floors.
+        for i in affected:
+            effective[i] = safety[i]
+        result = solve(effective)
+        for i in affected:
+            low = max(math.ceil(safety[i]/step-1e-9), math.floor(
+                float(result["optimization"]["flows"][i]["soc_end_pct"])/step+1e-9))
+            high = max(low, math.floor(caps[i]/step+1e-9))
+            # The known solution also meets low, so retain that proven floor.
+            effective[i] = max(safety[i], low*step)
+            # At most ten attempts at 0.1% resolution (0..100%). The shared
+            # planner deadline still applies; unexpected errors fail closed.
+            while high > low:
+                mid = (low+high+1)//2
+                trial = list(effective)
+                trial[i] = mid*step
+                try:
+                    candidate = solve(trial)
+                except EnergyInfeasible:
+                    high = mid-1
+                else:
+                    low = mid
+                    effective, result = trial, candidate
+            # Re-solve with the proven floor even if the last successful
+            # plan was generated with a lower floor (evidence consistency).
+            effective[i] = max(safety[i], low*step)
+        result = solve(effective)
+
+    reports = []
+    for i in affected:
+        achieved = float(result["optimization"]["flows"][i]["soc_end_pct"])
+        reports.append(dict(slot_index=i, slot_start=str(rows[i]["slot_start"]),
+                            requested_soc_pct=requested[i], safety_soc_pct=safety[i],
+                            optimistic_ceiling_pct=caps[i],
+                            effective_required_soc_pct=result["required"][i],
+                            planned_soc_pct=achieved,
+                            shortfall_pct=max(0., requested[i]-achieved)))
+    if trace:
+        trace.add("DAILY_CLOSE_SOC_SHORTFALL", "WARNING", reports=reports,
+                  reason="PHYSICALLY_UNREACHABLE_ECONOMIC_GOAL")
+    return dict(result, daily_close_shortfalls=reports)

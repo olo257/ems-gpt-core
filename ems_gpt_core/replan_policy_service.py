@@ -166,6 +166,58 @@ def refresh_hp_observations(cur, rows, start, step):
             row["actual_mode"] = "OBSERVED"
 
 
+def active_buy_progress(now, start, step, active, sample, options):
+    """Diagnose insufficient charging during a published BUY, not just after it.
+
+    A fresh DC-power sample and accumulated SOC lag are both required. Neither
+    missing telemetry nor a short startup transient is treated as zero power.
+    This is a monitor/replan reason, not permission to issue extra ON commands.
+    """
+    if not active or not active.get("plan_published") or market_kind(active) != "BUY":
+        return None
+    planned = valid_number(active.get("planned_battery_charge_kwh"))
+    initial = valid_number(active.get("soc_start_plan_pct"), maximum=100.)
+    target = valid_number(active.get("soc_end_plan_pct"), maximum=100.)
+    if planned is None or planned < .25 or initial is None or target is None or target <= initial:
+        return None
+    elapsed = (now-start).total_seconds()
+    seconds = step.total_seconds()
+    if not 0 <= elapsed < seconds:
+        return None
+    capacity = max(.001, float(options.get("battery_capacity_kwh", 15.)))
+    captured = sample.get("captured_at")
+    measured = valid_number(sample.get("soc_pct"), maximum=100.)
+    charge = valid_number(sample.get("battery_charge_power_w"))
+    discharge = valid_number(sample.get("battery_discharge_power_w"))
+    report = {"slot_start": str(start), "planned_charge_kwh": planned,
+              "target_soc_pct": target, "status": "WAITING_TELEMETRY"}
+    if (not isinstance(captured, datetime)
+            or not 0 <= (now-captured).total_seconds() <= float(options.get("telemetry_degraded_seconds", 120))
+            or captured < start or measured is None or charge is None or discharge is None):
+        return report
+    fraction = min(1., (captured-start).total_seconds()/seconds)
+    expected = initial + (target-initial)*fraction
+    # Fresh normalized telemetry is DC power; no second charge efficiency.
+    projected = measured + (charge-discharge)/1000 * (seconds-(captured-start).total_seconds())/3600/capacity*100
+    projected = max(0., min(100., projected))
+    shortage = max(0., target-projected)*capacity/100
+    planned_w = planned*3600/seconds*1000
+    report.update(measured_soc_pct=measured, expected_soc_pct=expected,
+                  charge_power_w=charge, discharge_power_w=discharge,
+                  planned_average_charge_w=planned_w, projected_end_soc_pct=projected,
+                  projected_shortfall_kwh=shortage)
+    if measured >= target-.5:
+        report["status"] = "TARGET_REACHED"
+    elif elapsed < 5*60 or fraction*seconds < 4*60:
+        report["status"] = "STARTUP_GRACE"
+    elif (expected-measured >= 1.0 and shortage >= .25
+          and charge < planned_w*.5):
+        report["status"] = "SHORTFALL"
+    else:
+        report["status"] = "ON_TRACK"
+    return report
+
+
 def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: datetime | None,
                    rows: list[dict], sample: dict | None, forecast_changes: list[dict],
                    heating_counts: list[dict], options: dict,
@@ -212,6 +264,10 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
             .001, float(options.get("battery_capacity_kwh", 15.))) * 100
         if measured < reserve or (discharge > charge and projected < reserve):
             reasons.append("SOC_RESERVE_AT_RISK")
+
+    active_charge = active_buy_progress(now, start, step, active, sample, options)
+    if active_charge and active_charge["status"] == "SHORTFALL":
+        reasons.append("ACTIVE_BUY_CHARGE_SHORTFALL")
 
     # Reconstruct pending windows from durable slot rows, not process memory.
     buy_checks = completed_buy_checks(rows, start, step, options, buy_accounted_through)
@@ -288,7 +344,8 @@ def replan_reasons(clock: datetime, current_slot: datetime, last_published_at: d
         reasons.append("HP_COOLING_QUALIFIED" if profile.is_cooling else "HP_HEATING_QUALIFIED")
     return {"reasons": reasons, "measured_soc_pct": measured, "expected_soc_pct": expected,
             "forecast_changes_kwh": changes, "buy_completion": buy_check,
-            "completed_hp_slot": conditioning, "buy_completions": buy_checks}
+            "completed_hp_slot": conditioning, "buy_completions": buy_checks,
+            "active_buy_progress": active_charge}
 
 
 def inspect_replan_inputs(db: Callable, clock: datetime, current_slot: datetime,
