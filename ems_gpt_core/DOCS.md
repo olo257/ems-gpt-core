@@ -413,7 +413,7 @@ z przebiegiem planera. Aktualizacja wejść i partii odbywa się w jednej transa
 Przy aktualizacji ceny RCE w tym samym kwadransie nowy horyzont wymusza nową
 partię. Zwykłe kolejne cykle schedulera w tym samym slocie nie przeliczają jej.
 
-### CO 24/7 — 0.41.14
+### CO 24/7 — 0.41.15
 
 `COMPONENT_LOAD_V12` wykrywa skonfigurowany całodobowy profil grzewczy
 (24 h, 00:00–24:00), nie zakłada całodobowej pracy sprężarki. W tej gałęzi
@@ -424,7 +424,7 @@ Wymaga pokrycia 22/24 (6 h) i 87/96 (24 h) oraz świeżości do 30 min.
 Nie jest to prognoza pogody ani kalibracja termiczna budynku. Dowody partii
 zawierają `heat_forecast_source`, `continuous_heat` (liczniki, średnie,
 czas i stan), a zdarzenie `planner_consumption_batch` wskazuje użyty model.
-Przy braku kontekstu lub partii bieżącego kwadransa stosuje się stary fallback.
+Planer energii zaczyna od następnego kwadransa, ale sprawdza aktualność partii względem bieżącego kwadransa wystawienia. Czas wyprzedzenia liczony jest od wystawienia. Wszystkie wybrane sloty muszą mieć ten sam batch_id, wersję i generated_at. Przy braku spójnego kontekstu lub partii bieżącego kwadransa stosuje się stary fallback.
 Po zmianie profilu w tym samym kwadransie partia zostaje przeliczona.
 Model cykli w pracy przerywanej, CWU, chłodzenie i decyzje wykonawcze są bez zmian.
 

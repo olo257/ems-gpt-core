@@ -295,7 +295,8 @@ def build_planner(a: PlannerAdapters):
                 committed_hp_windows = {row['slot_start'] for row in cur.fetchall() if strict_database_bool(row['heat_enabled'], 'heat_enabled')}
             hp_context = prepare_heat_pump_plan(
                 cur, source, rows, now, cutoff, attempt["hp_options"], run_id, record_event,
-                committed_hp_windows=committed_hp_windows)
+                committed_hp_windows=committed_hp_windows,
+                forecast_origin=cutoff-timedelta(minutes=int(OPTIONS["slot_minutes"])))
             dhw_profile = hp_context["dhw_profile"]
             hp_fallback_kw = hp_context["hp_fallback_kw"]
             planned_hp_kw_by_day = hp_context["planned_hp_kw_by_day"]

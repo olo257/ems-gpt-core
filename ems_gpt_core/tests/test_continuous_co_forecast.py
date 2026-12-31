@@ -171,19 +171,43 @@ class ContinuousCOTest(unittest.TestCase):
         self.assertEqual(evidence["continuous_heat"]["status"],"READY")
         self.assertEqual(evidence["continuous_heat"]["samples_24h"],96)
 
-    def _plan(self, model, context):
-        rows=[{"slot_start":ORIGIN+i*SLOT,"forecast_heat_pump_load_kwh":.9}
+    def _plan(self, model, context, *, offset=0, issued=ORIGIN, invalidate=None):
+        cutoff = ORIGIN+offset*SLOT
+        rows=[{"slot_start":cutoff+i*SLOT,"forecast_heat_pump_load_kwh":.9}
               for i in range(192)]
         events=[]
         cur=MagicMock()
+        batch=[{"slot_start":r["slot_start"],"batch_id":"test",
+            "model_version":model,"heat_profile_json":"null","generated_at":issued,
+            "evidence_json":json.dumps({"continuous_heat":context})} for r in rows]
+        if invalidate:
+            batch[1].update(invalidate)
         # DHW history, historical active CO, component batch, previous observed CO.
-        cur.fetchall.side_effect=[[],[],[{"slot_start":ORIGIN,"batch_id":"test",
-            "model_version":model,"heat_profile_json":"null",
-            "evidence_json":json.dumps({"continuous_heat":context})}],[]]
-        result=prepare_heat_pump_plan(cur,rows,rows,ORIGIN,ORIGIN,
+        cur.fetchall.side_effect=[[],[],batch,[]]
+        result=prepare_heat_pump_plan(cur,rows,rows,ORIGIN+timedelta(minutes=10),cutoff,
             {"hp_heating_season":"winter"},"test",lambda *a:events.append(a),
-            committed_hp_windows={r["slot_start"] for r in rows})
+            committed_hp_windows={r["slot_start"] for r in rows},forecast_origin=ORIGIN)
         return result,events
+
+    def test_energy_planner_next_quarter_still_consumes_current_batch(self):
+        report=continuous_co_context(history(),ORIGIN)
+        result,events=self._plan(MODEL_VERSION,report,offset=1)
+        self.assertEqual(result["heat_forecast_model"],CONTINUOUS_CO_MODEL)
+        self.assertNotIn(ORIGIN,result["component_heat"])
+        self.assertAlmostEqual(result["component_heat"][ORIGIN+SLOT],.06+(.12-.06)/48)
+        self.assertAlmostEqual(result["component_heat"][ORIGIN+timedelta(hours=12)],.12)
+        self.assertIsNone(events[-1][2]["heat_fallback"])
+
+    def test_energy_planner_rejects_stale_future_or_mixed_batch(self):
+        report=continuous_co_context(history(),ORIGIN)
+        for kwargs in ({"issued":ORIGIN-SLOT},{"issued":ORIGIN+SLOT},
+                       {"invalidate":{"batch_id":"other"}},
+                       {"invalidate":{"generated_at":ORIGIN-SLOT}},
+                       {"invalidate":{"model_version":"legacy"}}):
+            with self.subTest(kwargs=kwargs):
+                result,events=self._plan(MODEL_VERSION,report,offset=1,**kwargs)
+                self.assertEqual(result["heat_forecast_model"],"CONTINUOUS_CO_LEGACY_FALLBACK")
+                self.assertEqual(events[-1][2]["heat_fallback"],"CONTINUOUS_CO_CONTEXT_UNAVAILABLE")
 
     def test_planner_consumes_versioned_context_and_preserves_committed_windows(self):
         result,events=self._plan(MODEL_VERSION,continuous_co_context(history(),ORIGIN))
