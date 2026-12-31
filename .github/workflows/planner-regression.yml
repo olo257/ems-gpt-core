@@ -59,3 +59,29 @@ jobs:
 
       - name: Full Core regression including planner diagnostics and comfort isolation
         run: python -m unittest discover -s ems_gpt_core/tests -q
+  published-forecast-mariadb:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: ci-root
+          MARIADB_DATABASE: ems_test
+          MARIADB_USER: ems_test
+          MARIADB_PASSWORD: ems_test
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pymysql
+      - name: Verify published forecast closure on isolated MariaDB
+        env:
+          EMS_TEST_MARIADB_HOST: 127.0.0.1
+          EMS_TEST_MARIADB_PORT: ${{ job.services.mariadb.ports[3306] }}
+        run: python -m unittest discover -s ems_gpt_core/tests -p 'test_published_forecast_mariadb.py' -v

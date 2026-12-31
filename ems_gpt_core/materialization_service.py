@@ -46,6 +46,34 @@ def materialize_hp_channel_energy(mean_power_w: float | None, present_samples: i
     return power * (slot_minutes / 60.0) / 1000.0
 
 
+def restore_published_slot_forecasts(cur, start: datetime, cutoff: datetime) -> int:
+    """Freeze the accepted plan inputs at closure, not the latest forecast refresh.
+
+    Open slots are the working input to a possible replan. Use the exact run
+    referenced by the slot (never the newest run for its timestamp). The
+    transaction also closes the slot; concurrent ingestion cannot then
+    overwrite those inputs because it only writes open slots.
+    """
+    cur.execute("""UPDATE ems_gpt_slots p
+      JOIN ems_gpt_plan_stage_rows s ON s.slot_start=p.slot_start AND s.run_id=p.plan_run_id
+      JOIN ems_gpt_plan_runs r ON r.run_id=s.run_id
+      SET p.forecast_pv1_kwh=s.forecast_pv1_kwh,
+          p.forecast_pv2_kwh=s.forecast_pv2_kwh,
+          p.forecast_pv_total_kwh=s.forecast_pv_total_kwh,
+          p.forecast_load_kwh=s.forecast_load_kwh,
+          p.forecast_heat_pump_load_kwh=s.forecast_heat_pump_load_kwh,
+          p.forecast_heat_pump_dhw_load_kwh=s.forecast_heat_pump_dhw_load_kwh,
+          p.forecast_pv_source=s.forecast_pv_source,p.pv_correction=s.pv_correction,
+          p.load_correction=s.load_correction
+      WHERE p.slot_start=%s AND p.slot_end<=%s AND p.actual_recorded_at IS NULL
+        AND p.plan_published=1 AND p.plan_stage='PUBLISHED'
+        AND p.plan_validation_status='ACCEPTED'
+        AND p.plan_published_at<=p.slot_start
+        AND r.status='PUBLISHED' AND r.validation_status='ACCEPTED'
+        AND r.published_at<=p.slot_start""", (start, cutoff))
+    return cur.rowcount
+
+
 @dataclass(frozen=True)
 class MaterializationAdapters:
     options: dict
@@ -94,6 +122,7 @@ def build_materializations(a: MaterializationAdapters):
                   FROM ems_gpt_telemetry_snapshots
                   WHERE captured_at>=%s AND captured_at<%s""",(row["slot_start"],row["slot_end"]))
                 m=cur.fetchone(); samples=int(m["samples"] or 0)
+                restore_published_slot_forecasts(cur, row["slot_start"], current)
                 if samples==0:
                     cur.execute("""UPDATE ems_gpt_slots SET actual_recorded_at=NOW(6),
                       actual_mode='MISSING_OUTAGE',execution_reason='NO_TELEMETRY_AFTER_HA_OUTAGE',matched=0
