@@ -183,7 +183,8 @@ def hp_heating_window_indices(rows: list[dict], day_value, windows=None, workday
 
 def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
                            cutoff, options: dict, run_id: str,
-                           record_event: Callable, *, committed_hp_windows=None) -> dict:
+                           record_event: Callable, *, committed_hp_windows=None,
+                           forecast_origin=None) -> dict:
     """Load HP/DHW histories and prepare per-slot heating inputs for dispatch."""
     hp_shortfalls = []
     # Learn recurring DHW demand independently from native household
@@ -332,12 +333,23 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
             # input batch as house/DHW. Never extrapolate a stale batch or
             # restart the heating curve at midnight; keep the legacy fallback
             # if the independently measured CO context is incomplete.
-            if evidence.get("model_version") == MODEL_VERSION:
+            # Materialization issues at the current quarter, while the
+            # energy planner deliberately starts at the NEXT quarter. The
+            # independent comfort pass can still start in the live quarter.
+            # Use the caller's issuance cut, not the optimization horizon.
+            issue_cut = cutoff if forecast_origin is None else forecast_origin
+            batch_id = evidence.get("batch_id")
+            current_batch = bool(batch_id) and all(
+                component_rows.get(slot, {}).get("batch_id") == batch_id
+                and component_rows.get(slot, {}).get("model_version") == MODEL_VERSION
+                and component_rows.get(slot, {}).get("generated_at") == issue_cut
+                for slot in selected_times)
+            if current_batch:
                 try:
                     continuous_context = json.loads(evidence.get("evidence_json") or "{}").get("continuous_heat")
                 except (TypeError, ValueError, AttributeError):
                     continuous_context = None
-            candidate = continuous_co_for_plan(selected_times, continuous_context, cutoff)
+            candidate = continuous_co_for_plan(selected_times, continuous_context, issue_cut)
             if len(candidate) == len(selected_times):
                 component_heat = candidate
                 heat_model = CONTINUOUS_CO_MODEL

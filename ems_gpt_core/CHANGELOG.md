@@ -1,3 +1,8 @@
+## 0.41.15
+
+- Rozdzielono chwilę wystawienia partii CO 24/7 (bieżący kwadrans) od początku horyzontu planera energii (następny kwadrans). Planer używa poprawnej partii V12 bez zmiany definicji horyzontu ani cofania odcięcia dostępności pomiarów.
+- Kontrola spójności partii wszystkich wybranych slotów (batch_id, wersja, generated_at) przed użyciem; przy starej, przyszłej lub mieszanej partii zachowany fallback. Testy odwzorowują obie ścieżki planowania i pierwszy przyszły slot. Bez zmiany wzoru, progów, SQL, PPD i natywnego fingerprintu.
+
 ## 0.41.14
 
 - `COMPONENT_LOAD_V12`: poprawka zgodności flagi `heat_pump_window` z rzeczywistym typem MariaDB (tekst `"1"` lub liczba `1`). Nieznane, puste i wyłączone flagi nadal nie kwalifikują pomiaru. Nowa wersja partii unieważnia fallback V11 w bieżącym kwadransie.

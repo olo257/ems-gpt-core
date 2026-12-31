@@ -833,7 +833,7 @@ Wymaga co najmniej 22/24 próbek z 6 h, 87/96 z 24 h oraz ostatniego
 pomiaru najwyżej 30 min wcześniej; nie uzupełnia luk i nie przyjmuje
 całkowitego braku ciepła jako podstawy do zerowej prognozy. Energia slotu
 wynosi `mean24 + (mean6 - mean24) * max(0, 1 - lead_hours/12)`.
-Kontekst jest częścią bieżącego batcha, nie resetuje się o północy. Zła,
+Kontekst jest częścią bieżącego batcha, nie resetuje się o północy. Gdy horyzont planowania zaczyna się w następnym kwadransie, nadal obowiązuje chwila wystawienia bieżącego batcha i wyprzedzenie liczone od tej chwili. Wszystkie wybrane sloty muszą mieć tę samą wersję, batch_id i generated_at. Zła,
 nieaktualna lub niepełna partia pozostawia dotychczasową estymację (średnia
 aktywnych slotów 2 h dla bieżącego dnia albo 7/14/28 dni lub konfiguracja).
 Model stosuje się wyłącznie do już wybranych okien CO; nie zmienia decyzji
