@@ -89,7 +89,10 @@ class OfflineContractTests(unittest.TestCase):
 
     def test_target_is_output_of_economic_solution(self):
         planner = MODULE_SOURCES['planner_service.py']
-        self.assertIn('policy = solve_buy_policy(', planner)
+        self.assertIn('policy = solve_buy_policy_with_daily_recovery(', planner)
+        self.assertIn('daily_close_indices=daily_close_indices', planner)
+        self.assertIn('safety_required_soc_pcts=safety_required_soc', planner)
+        self.assertIn('daily_close_soc_shortfall', planner)
         self.assertIn("targets = policy['targets']", planner)
         self.assertNotIn('target_contract = deterministic_soc_target_contract(', planner)
 

@@ -1,3 +1,10 @@
+## 0.41.17
+
+- Najpierw plan z pełnymi celami SOC. Wyłącznie po fizycznej niewykonalności i dowodzie, że optymistyczne maksimum jest niższe od konkretnego ekonomicznego celu dobowego, weryfikowana jest najwyższa zweryfikowana wartość w ograniczonym wyszukiwaniu na siatce SOC 0,1 p.p. Nie obniża to rezerwy technicznej, nie otwiera SELL do zakupu i nie osłabia pozostałych osiągalnych celów.
+- Opublikowany plan zachowuje jawny niedobór względem pierwotnego celu (`DAILY_CLOSE_SOC_SHORTFALL`, dowody śladu i zdarzenie SQL); WebUI wyświetla ostrzeżenie.
+- Monitor aktywnego BUY od 5. minuty: świeża rzeczywista moc DC, odchylenie SOC i prognozowany niedobór, zdarzenie `active_buy_charge_shortfall` i istniejące ograniczenie częstotliwości replanu. Bez dodatkowych poleceń wykonawcy.
+- Bez zmian natywnego solvera, fingerprintu, SQL, uprawnień, ustawień HASS i logiki HP/PPD.
+
 ## 0.41.16
 
 - Przy zamykaniu kwadransa (także po przerwie HA) zachowujemy wejścia prognozy z dokładnie tej zaakceptowanej partii planu, do której odwołuje się slot. Odświeżenia PV i zużycia pozostają roboczymi danymi otwartych slotów, a nie dowodem historycznym.

@@ -202,6 +202,7 @@ def run_scheduler(a: SchedulerAdapters) -> None:
     telemetry_recovery_pending = True
     telemetry_was_lost = False
     last_buy_completions = set()
+    last_active_buy_shortfall = None
     todo_archive_day = None
     def module_activity(module: str, activity: str, status: str | None = None) -> None:
         with a.lock:
@@ -360,6 +361,11 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                                        "WARNING" if completion["status"] in (
                                            "SHORTFALL", "WAITING_TELEMETRY") else "INFO")
                 last_buy_completions = current_completion_keys
+                active_charge = trigger.get("active_buy_progress") or {}
+                if (active_charge.get("status") == "SHORTFALL"
+                        and active_charge["slot_start"] != last_active_buy_shortfall):
+                    a.record_event("active_buy_charge_shortfall", "planner", active_charge, "WARNING")
+                    last_active_buy_shortfall = active_charge["slot_start"]
                 with a.lock:
                     a.state["replan_monitor"] = {"checked_at": clock.isoformat(), **trigger}
             hp_settings_changed = "HP_SETTINGS_CHANGED" in trigger["reasons"]

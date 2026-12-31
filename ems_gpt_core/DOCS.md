@@ -548,9 +548,10 @@ samego modułu HP nadal wymagają interwencji; nie są ukrywane jako sukces.
 
 Produkcja używa jednego modelu `planner_policy_service`: PRIMARY_BUY →
 (wyłącznie po deficycie) NEUTRAL_CANDIDATES → NEUTRAL_SELECTED → weryfikacja
-wykonania targetów. Cele SOC pozostają niezmienne między próbami. Dzienny
-cel ze średnich historycznych nadal obowiązuje; nie ma awaryjnego obniżania
-celu do rezerwy. Targety importu wyznacza ekonomiczne rozwiązanie całego
+wykonania targetów. Cele SOC pozostają niezmienne między zwykłymi próbami.
+Od 0.41.17 udowodniony nieosiągalny ekonomiczny cel dobowy może otrzymać
+wykonalną wartość zastępczą, z zachowaniem pierwotnego celu i niedoboru w
+audytach; minimum techniczne i pozostałe cele pozostają bez zmian. Targety importu wyznacza ekonomiczne rozwiązanie całego
 horyzontu. Siatka SOC wynosi 0,1 p.p.; końcówki poniżej kwantu są techniczne.
 Opcjonalna sprzedaż musi poprawiać wynik względem zachowania energii.
 
@@ -690,3 +691,27 @@ opublikowano ponad 15 minut po zamknięciu kwadransa; to ślad
 opóźnionego zapisu, nie dowód przyczyny przerwy. Dane przed aktywacją
 nie są zaliczane do wspólnego pokrycia. Panel pokazuje ostatnie
 osiem kwadransów, API do 96. Brak ingerencji w odzyskiwanie i sterowanie.
+
+## Odzysk celu dobowego i aktywne BUY (0.41.17)
+
+Po odrzuceniu pełnego kontraktu planer oblicza optymistyczną górną granicę
+SOC na każdym terminie (bez rozładowania, z dozwolonym PV, BUY oraz
+wycenionymi NEUTRAL, ale nigdy zakupem w SELL). Jeżeli jest niższa od
+ekonomicznego celu na tym terminie, ponownie rozwiązuje pełny horyzont z
+najwyższą zweryfikowaną wartością w ograniczonym wyszukiwaniu na siatce 0,1 p.p. Jeżeli granica jest zbyt
+optymistyczna, sprawdza górne wartości z bezpiecznego, zweryfikowanego planu,
+najpierw dla wcześniejszego terminu. Nadal obowiązuje wspólny deadline
+planera. Nie jest to dowód optimum ciągłego. Inne rodzaje błędów i nieudana
+walidacja bezpieczeństwa pozostają błędami. Pierwotne cele nie są przepisywane
+do historii ani konfiguracji. `DAILY_CLOSE_SOC_SHORTFALL` w śladzie i
+validation_reason oraz `daily_close_soc_shortfall` po publikacji ujawniają
+wartość żądaną, techniczne minimum, granicę, zatwierdzony SOC i różnicę.
+Stan ostatniego opublikowanego przebiegu jest widoczny w WebUI i /api/status;
+trwałe dowody są w śladzie i zdarzeniach.
+
+Monitor `replan_monitor.active_buy_progress` sprawdza bieżący opublikowany BUY
+z zaplanowanym ładowaniem co najmniej 0,25 kWh: od 5. minuty, przy świeżym
+pomiarze DC, odchyleniu SOC >=1 p.p., mocy <50% średniej planowanej i
+prognozowanym niedoborze >=0,25 kWh. Brak próbki i dojście do targetu nie
+zgłaszają błędu. Zdarzenie jest emitowane raz na slot; replan zachowuje
+dotychczasowe bramy i nie wydaje nowych poleceń bezpośrednio do falownika.

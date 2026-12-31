@@ -93,7 +93,8 @@ nowych NEUTRAL wyłącznie dla eksportu. Harmonogramy HP są niezależne.
 
 ## Obowiązujący przebieg od 0.40.77
 
-Przepływ produkcyjny realizuje `planner_policy_service.solve_buy_policy`.
+Przepływ produkcyjny realizuje `planner_policy_service.solve_buy_policy_with_daily_recovery`,
+wykorzystujący `solve_buy_policy` bez zmiany modelu fizycznego.
 Zastępuje wcześniejszą sekwencję deterministycznego targetu i korekt
 reachability/TOU/recovery, opisaną w starszych sekcjach tego dokumentu.
 Te funkcje pomocnicze pozostają dla zgodności i porównań, ale nie sterują
@@ -124,7 +125,14 @@ już produkcyjnym wyborem zakupów.
    akceptowana tylko po porównaniu całego horyzontu z wariantem bez sprzedaży.
    Niepowodzenie etapu opcjonalnego pozostawia wariant bez sprzedaży.
 
-Minima SOC i cele dzienne nie są obniżane dla uzyskania sukcesu. Gdy zmierzony
+Minima SOC i osiągalne cele dzienne nie są obniżane dla uzyskania sukcesu.
+Od 0.41.17 wyłącznie po odrzuceniu pełnego kontraktu dopuszcza się jawny
+niedobór udowodnionego nieosiągalnego ekonomicznego celu dobowego. Optymistyczna
+granica zakłada brak rozładowania i dostępne wycenione NEUTRAL bez SELL;
+poniżej tej granicy dokładny solver weryfikuje pełną trajektorię i replay.
+Pozostałe cele i rezerwa techniczna są niezmienne. Wynik zawiera żądany,
+osiągalny i faktycznie wybrany SOC; jeśli nadal nie można uzyskać bezpiecznego
+planu, zachowany jest błąd. Gdy zmierzony
 SOC już jest niższy od minimum, model pokazuje rzeczywistą wartość i wymusza
 najwcześniejszą fizycznie możliwą odbudowę. Ten jawny początkowy korytarz
 odzyskiwania nie zmienia skonfigurowanego minimum. Niedobór możliwy do
@@ -137,7 +145,7 @@ Przy migracji brakujące wpisy są rekonstruowane z surowych cen przez tę samą
 funkcję klasyfikacji co importer RCE; późniejsze rozszerzenia nie są źródłem
 następnego przebiegu. Okna wykonawcze i przepływy są publikowane atomowo.
 
-Niewykonalność całego horyzontu zatrzymuje publikację energii, zachowuje
+Niewykonalność całego horyzontu po opisanym odzyskiwaniu zatrzymuje publikację energii, zachowuje
 ostatni zaakceptowany plan i jawny błąd; nie blokuje harmonogramu HP.
 Optymalizacja odbywa się na dyskretnej siatce SOC, więc wynik nie jest
 certyfikatem dokładnego optimum ciągłego.

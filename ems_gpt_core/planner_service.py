@@ -12,7 +12,7 @@ from typing import Callable
 
 from battery_supply_policy import GRID_FEED, battery_slot_valuations, observed_inventory
 from planner_diagnostics_service import PlannerTrace, persist_trace, runtime_provenance
-from planner_policy_service import solve_buy_policy
+from planner_policy_service import solve_buy_policy_with_daily_recovery
 from planner_backend_service import select_optimizer
 from ingestion_service import original_rce_windows
 
@@ -416,7 +416,9 @@ def build_planner(a: PlannerAdapters):
             inventory = observed_inventory(list(cur.fetchall()), capacity_kwh=capacity,
                                            initial_soc_pct=soc_now, eta_c=eta_c)
             trace.add("BATTERY_INVENTORY_COST", "OK", **vars(inventory))
-            policy = solve_buy_policy(horizon_rows,
+            policy = solve_buy_policy_with_daily_recovery(horizon_rows,
+                daily_close_indices=daily_close_indices,
+                safety_required_soc_pcts=safety_required_soc,
                 initial_soc_pct=soc_now, capacity_kwh=capacity, reserve_pct=reserve,
                 eta_c=eta_c, eta_d=eta_d, degradation=degradation,
                 min_margin=min_margin, max_power_kw=max_kw,
@@ -434,6 +436,7 @@ def build_planner(a: PlannerAdapters):
                     capacity_kwh=capacity)
             ]
             required_soc = policy['required']
+            daily_close_shortfalls = policy['daily_close_shortfalls']
             targets = policy['targets']
             if policy.get("economic_grid_feed"):
                 record_event("economic_grid_feed_selected", "planner", {
@@ -464,13 +467,14 @@ def build_planner(a: PlannerAdapters):
                    row['forecast_heat_pump_load_kwh'],run_id,row['slot_start']))
             for stage in ('WINDOW_CANDIDATES','LOAD','PV','TARGET_COMMITMENT'):
                 audit_stage(cur,run_id,stage,'OK',len(rows),
-                            'PRIMARY_BUY_THEN_FEASIBILITY_OR_COST_NEUTRAL; immutable requirements')
+                            'PRIMARY_BUY_THEN_FEASIBILITY_OR_COST_NEUTRAL; safety unchanged; daily recovery explicitly audited')
             record_event('economic_buy_policy_selected','planner',{
                 'run_id':run_id,'expanded':policy['expanded'],
                 'original_buy_indices':policy['original_buy_indices'],
                 'promoted_indices':sorted(policy['promoted_indices']),
                 'objective_pln':optimization['objective_pln'],
-                'required_soc_pcts':required_soc,'execution_targets_pct':targets})
+                'required_soc_pcts':required_soc,'execution_targets_pct':targets,
+                'daily_close_shortfalls':daily_close_shortfalls})
             attempt["candidate_rows"] = [
                 {
                     "slot_start": horizon_rows[index].get("slot_start"),
@@ -559,6 +563,9 @@ def build_planner(a: PlannerAdapters):
             if morning_coverage:
                 record_event('morning_energy_coverage', 'planner', {'reports': morning_coverage},
                              'WARNING' if validation_reason != 'OK' else 'INFO')
+            if daily_close_shortfalls:
+                validation_reason = ("DAILY_CLOSE_SOC_SHORTFALL" if validation_reason == "OK"
+                                     else validation_reason + ";DAILY_CLOSE_SOC_SHORTFALL")
             # ``soc_floor`` is the stop level of a concrete, accepted battery
             # sale.  It is not copied from TOU and it never limits native-load
             # discharge.  Non-sale slots publish only the technical reserve.
@@ -700,10 +707,14 @@ def build_planner(a: PlannerAdapters):
         trace.record_publication(optimization, run_id, published, len(source))
         trace.record_published_rows(db, run_id)
         record_event("plan_published","planner",{"run_id":run_id,"run_type":run_type,"rows":published})
+        for shortfall in daily_close_shortfalls:
+            record_event("daily_close_soc_shortfall", "planner",
+                         {"run_id": run_id, **shortfall}, "WARNING")
         for shortfall in hp_shortfalls:
             record_event("hp_minimum_heating_shortfall", "planner", shortfall, "WARNING")
         return {"run_id":run_id,"rows":published,"validation_reason":validation_reason,
-                "morning_coverage":morning_coverage}
+                "morning_coverage":morning_coverage,
+                "daily_close_shortfalls":daily_close_shortfalls}
 
     def run_planner(run_type: str = "scheduled") -> dict:
         attempt = {

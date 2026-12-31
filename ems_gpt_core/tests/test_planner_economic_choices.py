@@ -217,3 +217,74 @@ class PlannerEconomicChoicesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyCloseRecoveryTest(unittest.TestCase):
+    def recover(self, rows, floors, closes, start=22., **kwargs):
+        from planner_policy_service import solve_buy_policy_with_daily_recovery
+        return solve_buy_policy_with_daily_recovery(
+            rows, daily_close_indices=closes,
+            safety_required_soc_pcts=[12.] * len(rows),
+            initial_soc_pct=start, terminal_soc_pct=floors[-1],
+            capacity_kwh=15., reserve_pct=12., eta_c=.975, eta_d=.975,
+            degradation=.08, min_margin=.05, max_power_kw=5., slot_minutes=15,
+            required_soc_pcts=floors, sale_floor_pcts=[12.] * len(rows), **kwargs)
+
+    def test_dec31_two_buy_slots_cannot_reach_40_but_tomorrow_goal_preserved(self):
+        rows = [slot(0, .94, "BUY", load=.325), slot(1, .85, "BUY", load=.31),
+                slot(2, .95, "NEUTRAL", load=.32), slot(3, .50, "BUY", load=.30)]
+        result = self.recover(rows, [12.,40.,12.,40.], {1,3})
+        report, = result["daily_close_shortfalls"]
+        self.assertAlmostEqual(report["optimistic_ceiling_pct"], 38.2)
+        self.assertAlmostEqual(report["planned_soc_pct"], 38.2)
+        self.assertAlmostEqual(report["shortfall_pct"], 1.8)
+        self.assertEqual(result["required"][-1], 40.)
+        self.assertGreaterEqual(result["optimization"]["flows"][-1]["soc_end_pct"], 40.)
+        self.assertTrue(all(v >= 12. for v in result["required"]))
+
+    def test_strict_goal_when_reachable_and_no_unnecessary_relaxation(self):
+        rows = [slot(0, .94, "BUY"), slot(1, .85, "BUY")]
+        result = self.recover(rows, [12.,40.], {1}, start=30.)
+        self.assertEqual(result["daily_close_shortfalls"], [])
+        self.assertEqual(result["required"][-1], 40.)
+
+    def test_sell_cannot_be_promoted_and_optimistic_bound_may_require_search(self):
+        rows = [slot(0, 1., "SELL", load=.45), slot(1, .93, "BUY"),
+                slot(2, .85, "BUY")]
+        result = self.recover(rows, [12.,12.,40.], {2})
+        report, = result["daily_close_shortfalls"]
+        self.assertLess(report["planned_soc_pct"], report["optimistic_ceiling_pct"])
+        self.assertGreater(report["planned_soc_pct"], 32.)
+        self.assertTrue(result["rows"][0]["sale_window"])
+        self.assertFalse(result["rows"][0]["buy_window"])
+        self.assertAlmostEqual(result["optimization"]["flows"][0]["grid_charge_kwh"], 0.)
+
+    def test_unreachable_non_economic_target_is_never_relaxed(self):
+        from planner_policy_service import EnergyInfeasible
+        rows = [slot(0, 1., "SELL"), slot(1, .85, "BUY")]
+        with self.assertRaises(EnergyInfeasible):
+            self.recover(rows, [40.,40.], {1})
+
+    def test_unexpected_error_not_converted_to_recovery(self):
+        with patch("planner_policy_service.solve_buy_policy",
+                   side_effect=ValueError("broken input")) as solver:
+            with self.assertRaisesRegex(ValueError, "broken input"):
+                self.recover([slot(0, .85, "BUY")], [40.], {0})
+            self.assertEqual(solver.call_count, 1)
+
+    def test_trace_selected_solver_and_shortfall_audit_remain_available(self):
+        from planner_diagnostics_service import PlannerTrace
+        trace = PlannerTrace("recovery-test")
+        rows = [slot(0, .94, "BUY"), slot(1, .85, "BUY")]
+        result = self.recover(rows, [12.,40.], {1}, trace=trace)
+        evidence, = [e for e in trace.entries if e["stage"]=="DAILY_CLOSE_SOC_SHORTFALL"]
+        self.assertEqual(evidence["reports"], result["daily_close_shortfalls"])
+        trace.record_publication(result["optimization"], "run", len(rows), len(rows))
+        self.assertEqual(trace._publication["status"], "LINKED")
+
+    def test_neutral_is_still_tried_before_any_economic_relaxation(self):
+        rows = [slot(0, .94, "NEUTRAL"), slot(1, .85, "BUY")]
+        result = self.recover(rows, [12.,40.], {1}, start=30.)
+        self.assertEqual(result["daily_close_shortfalls"], [])
+        self.assertTrue(result["rows"][0]["buy_window"])
+        self.assertEqual(result["required"][-1], 40.)
