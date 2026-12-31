@@ -299,13 +299,16 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
 
     # Consume the same versioned batch used for household + DHW.
     # A missing component preserves previous production input explicitly.
-    from component_forecast import heating_profile_for_plan
+    from component_forecast import (MODEL_VERSION, CONTINUOUS_CO_MODEL,
+                                    continuous_co_for_plan, heating_profile_for_plan)
     cur.execute("""SELECT * FROM ems_gpt_core_consumption_forecasts
       WHERE slot_start>=%s ORDER BY slot_start""", (cutoff,))
     component_rows = {item["slot_start"]: item for item in cur.fetchall()}
     previous_loads = ({} if profile.is_cooling else {
         item["slot_start"]: item.get("forecast_heat_pump_load_kwh") for item in source})
     component_heat = {}
+    heat_model = None
+    continuous_context = None
     selected_times = [rows[i]["slot_start"] for i in sorted(hp_selected_indices)]
     if selected_times and not profile.is_cooling:
         evidence = component_rows.get(selected_times[0]) or {}
@@ -324,15 +327,36 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
                    else planned_hp_kw_by_day[profile.workday(slot)] * .25)
             for slot in selected_times
         }
-        continuous = profile.hours == 24 and profile.windows == ((0, 1440),)
-        component_heat = (steady if continuous else heating_profile_for_plan(
-            selected_times, heat_curve, past, max_pause_slots=max_gap_slots, steady_kwh=steady))
+        if profile.is_continuous_heating:
+            # The continuous CO estimate is generated with the same versioned
+            # input batch as house/DHW. Never extrapolate a stale batch or
+            # restart the heating curve at midnight; keep the legacy fallback
+            # if the independently measured CO context is incomplete.
+            if evidence.get("model_version") == MODEL_VERSION:
+                try:
+                    continuous_context = json.loads(evidence.get("evidence_json") or "{}").get("continuous_heat")
+                except (TypeError, ValueError, AttributeError):
+                    continuous_context = None
+            candidate = continuous_co_for_plan(selected_times, continuous_context, cutoff)
+            if len(candidate) == len(selected_times):
+                component_heat = candidate
+                heat_model = CONTINUOUS_CO_MODEL
+            else:
+                component_heat = steady
+                heat_model = "CONTINUOUS_CO_LEGACY_FALLBACK"
+        else:
+            component_heat = heating_profile_for_plan(
+                selected_times, heat_curve, past, max_pause_slots=max_gap_slots, steady_kwh=steady)
+            heat_model = "COMPLETE_HEAT_CYCLES" if heat_curve else "HISTORICAL_STEADY"
     record_event("planner_consumption_batch", "planner", {
         "run_id": run_id,
         "batch_ids": sorted({item["batch_id"] for item in component_rows.values()}),
         "profiled_heat_slots": len(component_heat),
         "hp_mode": profile.mode,
+        "heat_forecast_model": heat_model,
+        "continuous_heat": continuous_context,
         "heat_fallback": ("COOLING_HISTORICAL_POWER_OR_CONFIG" if profile.is_cooling else
+                          "CONTINUOUS_CO_CONTEXT_UNAVAILABLE" if heat_model == "CONTINUOUS_CO_LEGACY_FALLBACK" else
                           "PRESERVE_PREVIOUS_OR_HISTORICAL_POWER" if not component_heat else None)})
     return {
         "dhw_profile": dhw_profile,
@@ -344,6 +368,7 @@ def prepare_heat_pump_plan(cur, source: list[dict], rows: list[dict], now,
         "component_rows": component_rows,
         "previous_loads": previous_loads,
         "component_heat": component_heat,
+        "heat_forecast_model": heat_model,
     }
 
 

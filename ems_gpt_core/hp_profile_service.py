@@ -102,6 +102,12 @@ class HeatingProfile:
         return self.mode == COOL_MODE
 
     @property
+    def is_continuous_heating(self) -> bool:
+        """The configured comfort window covers the entire day, not compressor duty."""
+        return (self.mode in HEAT_MODES and self.hours == 24
+                and self.windows == ((0, 1440),))
+
+    @property
     def workday_anchor(self) -> int:
         windows = self.extended_windows or self.windows
         if len(windows) > 1 and windows[0][0] == 0 and windows[-1][1] == 1440:

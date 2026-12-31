@@ -412,6 +412,31 @@ z przebiegiem planera. Aktualizacja wejść i partii odbywa się w jednej transa
 
 Przy aktualizacji ceny RCE w tym samym kwadransie nowy horyzont wymusza nową
 partię. Zwykłe kolejne cykle schedulera w tym samym slocie nie przeliczają jej.
+
+### CO 24/7 — 0.41.13
+
+`COMPONENT_LOAD_V11` wykrywa skonfigurowany całodobowy profil grzewczy
+(24 h, 00:00–24:00), nie zakłada całodobowej pracy sprężarki. W tej gałęzi
+`CONTINUOUS_CO_6H_24H_V1` bierze rzeczywistą energię CO, także poprawne zera
+podczas modulacji/CWU, z zamkniętych i dostępnych przed wystawieniem slotów.
+Wymaga pokrycia 22/24 (6 h) i 87/96 (24 h) oraz świeżości do 30 min.
+Średnia 6 h przechodzi liniowo w średnią 24 h przez pierwsze 12 h horyzontu.
+Nie jest to prognoza pogody ani kalibracja termiczna budynku. Dowody partii
+zawierają `heat_forecast_source`, `continuous_heat` (liczniki, średnie,
+czas i stan), a zdarzenie `planner_consumption_batch` wskazuje użyty model.
+Przy braku kontekstu lub partii bieżącego kwadransa stosuje się stary fallback.
+Po zmianie profilu w tym samym kwadransie partia zostaje przeliczona.
+Model cykli w pracy przerywanej, CWU, chłodzenie i decyzje wykonawcze są bez zmian.
+
+Porównanie historyczne: `benchmarks/continuous_co_backtest.sql` (tylko SELECT,
+na własnej bazie, bez publikacji surowych pomiarów). Wystawienia co 6 h;
+porównanie na wspólnych zaobserwowanych celach 0–6, 6–24 i 24–48 h,
+z zamkniętymi 48 h horyzontami i odcięciem dostępności danych wejściowych.
+Stary model jest rekonstrukcją referencyjną, nie archiwum rzeczywiście
+wystawionych prognoz. Nakładające się horyzonty nie są niezależnymi pomiarami;
+WAPE i MAE nie dowodzą oszczędności, wpływu na SOC ani przyczynowej poprawy
+po wdrożeniu. Walidację produkcyjną prowadzić na nowych zapisanych prognozach.
+
 Opcjonalny, wycofany klucz `agent_api_token` jest akceptowany wyłącznie przez
 schemat Supervisora dla starych instalacji, a `load_options` nadal go usuwa.
 Nie przywraca to agenta AI ani uwierzytelniania tokenem.
