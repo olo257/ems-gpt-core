@@ -824,6 +824,21 @@ naliczania rozruchu. Uczenie sesji CO również łączy takie przerwy. Przy brak
 jej brak, pozostaje historyczna moc CO z dotychczasowego planera. Aktualny wiek
 profilu uwzględnia zmierzoną energię CO, bez odczytu decyzji/override'ów PPD.
 
+Dla skonfigurowanego trybu grzewczego CO 24 h z oknem 00:00–24:00 model
+`COMPONENT_LOAD_V11` zamiast sesji wyznacza osobny kontekst
+`CONTINUOUS_CO_6H_24H_V1`. Używa zamkniętych, zaobserwowanych kwadransów
+opublikowanego okna CO (jawne zera włącznie), których pomiar zapisano nie
+wcześniej niż na końcu kwadransa i nie później niż w chwili wystawienia.
+Wymaga co najmniej 22/24 próbek z 6 h, 87/96 z 24 h oraz ostatniego
+pomiaru najwyżej 30 min wcześniej; nie uzupełnia luk i nie przyjmuje
+całkowitego braku ciepła jako podstawy do zerowej prognozy. Energia slotu
+wynosi `mean24 + (mean6 - mean24) * max(0, 1 - lead_hours/12)`.
+Kontekst jest częścią bieżącego batcha, nie resetuje się o północy. Zła,
+nieaktualna lub niepełna partia pozostawia dotychczasową estymację (średnia
+aktywnych slotów 2 h dla bieżącego dnia albo 7/14/28 dni lub konfiguracja).
+Model stosuje się wyłącznie do już wybranych okien CO; nie zmienia decyzji
+harmonogramu, trybu pompy, PPD, CWU, chłodzenia ani obciążenia bazowego.
+
 Cyrkulacja obniża temperaturę zasobnika, powodując kolejne cykle HP_CWU.
 Jej wpływ jest zawarty w energii pełnych zmierzonych cykli i ich częstotliwości.
 Nie dodaje się osobnego narzutu energii za straty cyrkulacji. Pobór elektryczny

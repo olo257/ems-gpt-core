@@ -1,3 +1,9 @@
+## 0.41.13
+
+- `COMPONENT_LOAD_V11`: niezależny model CO 24/7 `CONTINUOUS_CO_6H_24H_V1`. Średnie energii z 6 i 24 h, rzeczywiste zera, kontrola dostępności i pokrycia; bez wymogu zakończonych cykli. Łagodne przejście do średniej 24 h do horyzontu 12 h, także po północy.
+- Przy braku wiarygodnego kontekstu zachowany dotychczasowy fallback mocy; jawna przyczyna w dowodach partii i `planner_consumption_batch`. Bez zmian profilu CO przerywanego, CWU, chłodzenia, PPD, harmonogramu HP, schematu SQL i natywnego fingerprintu.
+- Regresje jakości, przyczynowości i integracji; powtarzalny SELECT do porównania historycznego w `benchmarks/continuous_co_backtest.sql`.
+
 ## 0.41.12
 
 - Odzysk pojedynczego brakującego kwadransa temperatury ze średniej dwóch bezpośrednio sąsiadujących pomiarów Recorder; jawne oznaczenie szacunku. Bez zmian planera, silnika i sterowania.

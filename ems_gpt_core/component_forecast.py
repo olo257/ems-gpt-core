@@ -11,9 +11,13 @@ import math
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-MODEL_VERSION = "COMPONENT_LOAD_V10"
+MODEL_VERSION = "COMPONENT_LOAD_V11"
 SLOT = timedelta(minutes=15)
 WIDE_FALLBACK_MINUTES = 120
+CONTINUOUS_CO_MODEL = "CONTINUOUS_CO_6H_24H_V1"
+CONTINUOUS_MIN_6H = 22
+CONTINUOUS_MIN_24H = 87
+CONTINUOUS_TRANSITION_HOURS = 12
 
 
 def energy(value):
@@ -22,6 +26,71 @@ def energy(value):
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) and number >= 0 else None
+
+
+def continuous_co_context(rows, origin):
+    """Fit continuous CO on closed, available, measured ON-window quarters.
+
+    Confirmed zero CO is a valid observation (including DHW and modulation).
+    Missing measurements, unpublished/off windows, and late backfill are not.
+    The source is independent of household, DHW and PV quality.
+    """
+    known = {}
+    duplicate = False
+    for row in rows:
+        when = row.get("slot_start")
+        recorded = row.get("actual_recorded_at")
+        if (not isinstance(when, datetime) or not isinstance(recorded, datetime)
+                or not origin - timedelta(hours=24) <= when < origin
+                or recorded < when + SLOT or recorded > origin
+                or when.minute % 15 or when.second or when.microsecond
+                or row.get("plan_published") != 1 or row.get("heat_pump_window") != 1
+                or row.get("actual_mode") != "OBSERVED"
+                or not str(row.get("execution_reason") or "").startswith("CORE_TELEMETRY_")):
+            continue
+        value = energy(row.get("actual_heating_consumed_kwh"))
+        if value is None:
+            continue
+        if when in known:
+            duplicate = True
+        known[when] = value
+    recent = [value for when, value in known.items() if when >= origin-timedelta(hours=6)]
+    report = {"model": CONTINUOUS_CO_MODEL, "origin": origin.isoformat(),
+              "samples_6h": len(recent), "samples_24h": len(known),
+              "zero_samples_24h": sum(v == 0 for v in known.values()),
+              "mean_6h_kwh": mean(recent) if recent else None,
+              "mean_24h_kwh": mean(known.values()) if known else None,
+              "transition_hours": CONTINUOUS_TRANSITION_HOURS,
+              "latest_slot": max(known).isoformat() if known else None}
+    if duplicate:
+        reason = "DUPLICATE_SLOT"
+    elif len(recent) < CONTINUOUS_MIN_6H or len(known) < CONTINUOUS_MIN_24H:
+        reason = "INSUFFICIENT_COVERAGE"
+    elif max(known) < origin-timedelta(minutes=30):
+        reason = "STALE_CONTEXT"
+    elif not any(known.values()):
+        reason = "NO_HEAT_EVIDENCE"
+    else:
+        reason = None
+    return {**report, "status": "READY" if reason is None else "FALLBACK", "reason": reason}
+
+
+def continuous_co_for_plan(selected_times, context, origin):
+    """Use only the current batch, with smooth decay to the 24-hour mean."""
+    if not isinstance(context, dict) or context.get("model") != CONTINUOUS_CO_MODEL:
+        return {}
+    if (context.get("status") != "READY" or context.get("origin") != origin.isoformat()
+            or context.get("transition_hours") != CONTINUOUS_TRANSITION_HOURS):
+        return {}
+    n6, n24 = context.get("samples_6h"), context.get("samples_24h")
+    short, long = energy(context.get("mean_6h_kwh")), energy(context.get("mean_24h_kwh"))
+    if (type(n6) is not int or type(n24) is not int
+            or not CONTINUOUS_MIN_6H <= n6 <= 24 or not CONTINUOUS_MIN_24H <= n24 <= 96
+            or short is None or long is None or long <= 0):
+        return {}
+    return {when: long+(short-long)*max(0., 1.-(when-origin).total_seconds()
+                                      /(3600*CONTINUOUS_TRANSITION_HOURS))
+            for when in selected_times if when >= origin}
 
 
 def _is_observed_slot(row):
@@ -115,15 +184,18 @@ def mean_profile(cycles):
                  for cycle in cycles) for i in range(length)]
 
 
-def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
+def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10,
+                             continuous_heat=False):
     """One batch supplies all components; incomplete evidence preserves old input."""
     horizon = sorted(horizon)
+    raw_rows = sorted(raw_rows, key=lambda item: item["slot_start"])
+    continuous = continuous_co_context(raw_rows, now) if continuous_heat else None
     recent_rows, historical_rows = [], []
     recent_dhw, historical_dhw = [], []
     recent_dhw_slots, historical_dhw_slots = [], []
     recent_start = now - timedelta(days=7)
     history_start = now - timedelta(days=30)
-    for row in sorted(raw_rows, key=lambda item: item["slot_start"]):
+    for row in raw_rows:
         when = row["slot_start"]
         if not history_start <= when < now:
             continue
@@ -193,7 +265,7 @@ def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
     heat_profile = ([mean(cycle["profile"][i] for cycle in heat_cycles
                           if i < len(cycle["profile"]))
                      for i in range(max(len(cycle["profile"]) for cycle in heat_cycles))]
-                    if len(heat_cycles) >= 2 else None)
+                    if len(heat_cycles) >= 2 and not continuous_heat else None)
     quarters, historical_quarters = {}, {}
     for row in recent_rows:
         key = (row["slot_start"].hour, row["slot_start"].minute)
@@ -206,7 +278,9 @@ def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
         reasons.append("INSUFFICIENT_COMPLETE_DHW_CYCLES")
     elif dhw_slot_envelope:
         reasons.append("LOW_SAMPLE_DHW_SLOT_ENVELOPE")
-    if not heat_profile:
+    if continuous_heat and continuous["status"] != "READY":
+        reasons.append("CONTINUOUS_CO_" + continuous["reason"])
+    elif not continuous_heat and not heat_profile:
         reasons.append("INSUFFICIENT_COMPLETE_HEAT_CYCLES")
     intervals = [(b["start"] - a["start"]).total_seconds() / 3600
                  for a, b in zip(dhw_cycles, dhw_cycles[1:])
@@ -328,6 +402,10 @@ def build_component_forecast(raw_rows, horizon, *, now, minimum_samples=10):
             "historical_dhw_cycle_count": len(historical_dhw_cycles),
             "dhw_fallback_slot_count": len(dhw_slot_envelope),
             "heat_cycle_count": len(heat_cycles), "dhw_interval_slots": interval_slots,
+            "heat_forecast_source": (CONTINUOUS_CO_MODEL if continuous_heat and continuous["status"] == "READY"
+                                     else "CONTINUOUS_CO_FALLBACK" if continuous_heat
+                                     else "COMPLETE_HEAT_CYCLES" if heat_profile else "HISTORICAL_FALLBACK"),
+            "continuous_heat_enabled": continuous_heat, "continuous_heat": continuous,
             "circulation_effect": "IN_MEASURED_DHW_CYCLES",
             "reasons": reasons}
 

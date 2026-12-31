@@ -657,6 +657,8 @@ def build_materializations(a: MaterializationAdapters):
         """Publish component forecasts, preserving only exact-slot accepted fallbacks."""
         import uuid
         from component_forecast import MODEL_VERSION, build_component_forecast
+        from hp_profile_service import heating_profile
+        continuous_heat = heating_profile(OPTIONS).is_continuous_heating
 
         cutoff = slot_start().replace(tzinfo=None)
         updated = 0
@@ -674,7 +676,8 @@ def build_materializations(a: MaterializationAdapters):
             # or a legacy unresolved status permits a retry in the same slot.
             cur.execute("""SELECT MAX(generated_at) generated_at,MAX(slot_start) last_slot,
               MAX(model_version) model_version,COUNT(*) slot_count,SUM(status IN (
-                'PRESERVED_INCOMPLETE_HISTORY','BLOCKED_NO_ACCEPTED_FALLBACK')) unresolved
+                'PRESERVED_INCOMPLETE_HISTORY','BLOCKED_NO_ACCEPTED_FALLBACK')) unresolved,
+              SUM(JSON_UNQUOTE(JSON_EXTRACT(evidence_json,'$.continuous_heat_enabled'))='true') continuous_heat_slots
               FROM ems_gpt_core_consumption_forecasts
               WHERE generated_at=%s AND slot_start>=%s AND slot_start<=%s""",
               (cutoff, cutoff, last_slot))
@@ -683,9 +686,11 @@ def build_materializations(a: MaterializationAdapters):
                     and latest.get("last_slot") == last_slot
                     and latest.get("model_version") == MODEL_VERSION
                     and int(latest.get("slot_count") or 0) >= len(future)
+                    and int(latest.get("continuous_heat_slots") or 0) == (len(future) if continuous_heat else 0)
                     and int(latest.get("unresolved") or 0) == 0):
                 return 0
             cur.execute("""SELECT s.slot_start,s.actual_load_kwh,s.actual_mode,
+              s.actual_recorded_at,s.plan_published,s.heat_pump_window,
               s.execution_reason,s.actual_heating_consumed_kwh,s.actual_dhw_consumed_kwh,
               s.actual_cooling_consumed_kwh,d.actual_ev_kwh,d.sample_count,d.coverage_pct,d.complete_source_samples,
               (SELECT COUNT(t.dhw_power_w) FROM ems_gpt_telemetry_snapshots t
@@ -704,7 +709,8 @@ def build_materializations(a: MaterializationAdapters):
               (cutoff - timedelta(days=30), cutoff))
             model = build_component_forecast(list(cur.fetchall()),
                 [row["slot_start"] for row in future], now=cutoff,
-                minimum_samples=int(OPTIONS.get("telemetry_min_samples_per_slot", 10)))
+                minimum_samples=int(OPTIONS.get("telemetry_min_samples_per_slot", 10)),
+                continuous_heat=continuous_heat)
             batch_id = str(uuid.uuid4())
             metadata = {key: value for key, value in model.items() if key != "slots"}
             for row in future:
