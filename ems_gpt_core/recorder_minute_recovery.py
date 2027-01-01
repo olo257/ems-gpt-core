@@ -15,6 +15,8 @@ from temperature_service import NoRedirect
 CHANNELS = ("soc", "pv", "load", "grid", "battery_direct",
             "hp_heat_consumption", "dhw_power", "hp_cool_consumption")
 MAX_ROWS = 10080
+LOOKBACK_DAYS = 7
+DAY = timedelta(days=1)
 
 TABLE = "ems_gpt_core_recorder_minute_shadow"
 SCHEMA = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
@@ -189,6 +191,8 @@ class RecorderRecovery:
         self.outbox,self.token,self.entities,self.db=outbox,token,{k:entities[k] for k in CHANNELS},db
         self.state,self.lock,self.log,self.stop,self.clock,self.reader=state,lock,log,stop,clock,reader
         self.cursor=None
+        self.recent_cursor=None
+        self.prefer_recent=True
         self.archive=RecorderArchive(db)
         self.schema_ready=False
         self.legacy_done=False
@@ -199,7 +203,7 @@ class RecorderRecovery:
             archive_table=TABLE,**status)
 
     def tick(self):
-        at=utc(self.clock());end=minute(at)-timedelta(minutes=5);start=end-timedelta(hours=24)
+        at=utc(self.clock());end=minute(at)-timedelta(minutes=5);start=end-LOOKBACK_DAYS*DAY
         try:
             if not self.schema_ready:
                 self.archive.ensure()
@@ -210,27 +214,47 @@ class RecorderRecovery:
                     self.publish(state="MIGRATING_LEGACY",checked_at_utc=at.isoformat(),
                                  legacy_remaining=remaining,archive_capacity=MAX_ROWS,error=None)
                     return
-            raw=read_minute_counts(self.db,start,end)
+            # Preserve the existing daily query bound and avoid a large raw read.
+            raw={}
+            for day in range(LOOKBACK_DAYS):
+                left=start+day*DAY;right=left+DAY
+                raw.update({m:n for m,n in read_minute_counts(self.db,left,right).items() if left<=m<right})
             stored,total=self.archive.window(start,end)
-            missing=[start+i*MINUTE for i in range(1440) if start+i*MINUTE not in raw]
+            missing=[start+i*MINUTE for i in range(LOOKBACK_DAYS*1440) if start+i*MINUTE not in raw]
             # Do not recover pending genuine captures; they will be replayed.
             _,oldest=self.outbox.view()
             targets=[x for x in missing if x not in stored and (oldest is None or x<oldest)]
             if targets and total<MAX_ROWS:
-                older=[x for x in targets if self.cursor is None or x<self.cursor]
-                chosen=(older or targets)[-1]
+                # Alternate recent and older work so a seven-day backlog cannot
+                # starve new gaps. Each tick reads at most one hour of Recorder.
+                recent=[x for x in targets if x>=end-DAY]
+                historic=[x for x in targets if x<end-DAY]
+                use_recent=bool(recent) and (self.prefer_recent or not historic)
+                pool=recent if use_recent else historic
+                cursor=self.recent_cursor if use_recent else self.cursor
+                older=[x for x in pool if cursor is None or x<cursor]
+                chosen=(older or pool)[-1]
+                self.prefer_recent=not use_recent
                 upper=chosen.replace(minute=0,second=0,microsecond=0)+timedelta(hours=1)
                 lower=upper-timedelta(hours=1)
-                group=[x for x in targets if lower<=x<upper]
-                self.cursor=lower
+                group=[x for x in pool if lower<=x<upper]
+                if use_recent:self.recent_cursor=lower
+                else:self.cursor=lower
                 payload=self.reader(self.token,self.entities,lower,min(end,upper))
                 found=estimates(payload,self.entities,group)
                 confirmed=self.archive.put([(m,at,e) for m,e in found.items()])
                 stored.update(confirmed)
                 total+=len(confirmed)
             recovered=sum(m in stored for m in missing)
+            recent_missing=[m for m in missing if m>=end-DAY]
+            recent_recovered=sum(m in stored for m in recent_missing)
             self.publish(state="IDLE" if recovered==len(missing) else "FULL" if total>=MAX_ROWS else "PARTIAL",
-                         checked_at_utc=at.isoformat(),missing_minutes=len(missing),
+                         checked_at_utc=at.isoformat(),window_start_utc=start.isoformat(),window_end_utc=end.isoformat(),
+                         lookback_days=LOOKBACK_DAYS,expected_minutes=LOOKBACK_DAYS*1440,
+                         coverage_24h=dict(expected_minutes=1440,missing_minutes=len(recent_missing),
+                                           recovered_estimates=recent_recovered,
+                                           unrecovered_minutes=len(recent_missing)-recent_recovered),
+                         missing_minutes=len(missing),
                          recovered_estimates=recovered,unrecovered_minutes=len(missing)-recovered,
                          archive_capacity=MAX_ROWS,archive_rows=total,error=None)
         except Exception as exc:
