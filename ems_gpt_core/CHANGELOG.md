@@ -1,3 +1,9 @@
+## 0.41.19
+
+- Archiwum szacunków Recorder wyłącznie w dedykowanej tabeli MariaDB `ems_gpt_core_recorder_minute_shadow`, INSERT-only. SQLite pozostaje lokalną awaryjną kolejką rzeczywistych pomiarów.
+- Migracja ewentualnego lokalnego archiwum 0.41.18 partiami, z potwierdzeniem identycznych dowodów w SQL przed usunięciem lokalnej kopii. Brak archiwum/awaria SQL nie blokuje startu planera ani kolektora.
+- Odrębne dowody shadow, bez zasilania planera, sterowania lub ścisłego rozliczenia HP (15/15). Bez nowych uprawnień HP; Core tworzy tabelę w ramach dotychczasowych uprawnień.
+
 ## 0.41.18
 
 - Niezależny od planera kolektor: próba na każdej minucie UTC, od 3 s, bez dryfu i bez wstecznego datowania. Trwała kolejka SQLite (/data, 1440 prób) i osobny zapis SQL z ponowieniem oraz deduplikacją; zamknięcie kwadransa czeka na jego rzeczywiste próbki.

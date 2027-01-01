@@ -1,6 +1,6 @@
 """Recorder-derived minute states are research evidence, NEVER live telemetry.
 
-Automatic bounded recovery, separate local archive. It cannot satisfy the
+Automatic bounded recovery, separate MariaDB shadow archive. It cannot satisfy the
 15/15 original-live-sample contract or feed control, SOC or materializations.
 """
 from datetime import datetime, timedelta, timezone
@@ -15,6 +15,113 @@ from temperature_service import NoRedirect
 CHANNELS = ("soc", "pv", "load", "grid", "battery_direct",
             "hp_heat_consumption", "dhw_power", "hp_cool_consumption")
 MAX_ROWS = 10080
+
+TABLE = "ems_gpt_core_recorder_minute_shadow"
+SCHEMA = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
+    minute_start_utc DATETIME(6) NOT NULL PRIMARY KEY,
+    recovered_at_utc DATETIME(6) NOT NULL,
+    source VARCHAR(48) NOT NULL,
+    evidence_json LONGTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+SOURCE = "RECORDER_STATE_AT_MINUTE"
+MIGRATION_BATCH = 120
+
+
+def sql_time(value):
+    return utc(value).replace(tzinfo=None)
+
+
+def from_sql(value):
+    if not isinstance(value, datetime) or value.tzinfo is not None:
+        raise ValueError("invalid MariaDB datetime")
+    return value.replace(tzinfo=timezone.utc)
+
+
+def archive_row(target, recovered, evidence):
+    """Validate the immutable provenance before passing it to SQL."""
+    target, recovered = utc(target), utc(recovered)
+    if minute(target) != target or recovered < target+timedelta(seconds=3):
+        raise ValueError("invalid archive timestamps")
+    if (evidence.get("source") != SOURCE or evidence.get("estimate") is not True
+            or evidence.get("observation_utc") != (target+timedelta(seconds=3)).isoformat()
+            or set(evidence.get("channels", {})) != set(CHANNELS)):
+        raise ValueError("invalid Recorder evidence")
+    for item in evidence["channels"].values():
+        stamp=utc(datetime.fromisoformat(item["state_at_utc"]))
+        if stamp > target+timedelta(seconds=3) or type(item["value"]) not in (int,float) or not isfinite(item["value"]):
+            raise ValueError("invalid channel evidence")
+    return target, recovered, json.dumps(evidence, allow_nan=False, sort_keys=True, separators=(",",":"))
+
+
+class RecorderArchive:
+    """MariaDB-only, insert-only shadow estimates; never touches live telemetry."""
+    def __init__(self, db):
+        self.db=db
+
+    def ensure(self):
+        with self.db() as conn, conn.cursor() as c:
+            c.execute(SCHEMA)
+
+    def window(self, start, end):
+        with self.db() as conn, conn.cursor() as c:
+            c.execute(f"SELECT minute_start_utc FROM {TABLE} WHERE minute_start_utc >= %s AND minute_start_utc < %s",
+                      (sql_time(start),sql_time(end)))
+            stored={from_sql(r["minute_start_utc"]) for r in c.fetchall()}
+            c.execute(f"SELECT COUNT(*) n FROM {TABLE}")
+            total=int(c.fetchone()["n"])
+        return stored,total
+
+    def put(self, rows, *, exact=False):
+        """One commit per batch. Duplicate origins are immutable, not overwritten."""
+        rows=[archive_row(t,r,e) for t,r,e in rows]
+        if len(rows)>MIGRATION_BATCH:
+            raise ValueError("archive batch too large")
+        confirmed=set()
+        with self.db() as conn, conn.cursor() as c:
+            c.execute(f"SELECT COUNT(*) n FROM {TABLE}")
+            total=int(c.fetchone()["n"])
+            for target, recovered, evidence in rows:
+                c.execute(f"SELECT recovered_at_utc,source,evidence_json FROM {TABLE} WHERE minute_start_utc=%s",
+                          (sql_time(target),))
+                existing=c.fetchone()
+                if existing:
+                    if (existing["source"] != SOURCE or
+                        (exact and (from_sql(existing["recovered_at_utc"]) != recovered or
+                         json.loads(existing["evidence_json"]) != json.loads(evidence)))):
+                        raise ValueError("legacy archive conflict")
+                else:
+                    if total>=MAX_ROWS: break
+                    c.execute(f"INSERT INTO {TABLE} (minute_start_utc,recovered_at_utc,source,evidence_json) VALUES (%s,%s,%s,%s)",
+                              (sql_time(target),sql_time(recovered),SOURCE,evidence))
+                    total+=1
+                confirmed.add(target)
+        # Reaching here requires the database context's commit to have succeeded.
+        return confirmed
+
+
+def migrate_legacy_archive(outbox, archive):
+    """Move old 0.41.18 data only after MariaDB confirms exact evidence."""
+    with outbox.connection() as c:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recorder_estimates'").fetchone():
+            return 0,True
+        rows=c.execute("SELECT minute,recovered_at,evidence_json FROM recorder_estimates ORDER BY minute LIMIT ?",
+                       (MIGRATION_BATCH,)).fetchall()
+    if rows:
+        parsed=[(datetime.fromisoformat(m),datetime.fromisoformat(r),json.loads(e)) for m,r,e in rows]
+        confirmed=archive.put(parsed,exact=True)
+    else:
+        confirmed=set()
+    # No SQLite lock is held during the SQL write. An uncertain commit leaves
+    # every local row intact; retry is idempotent and verifies original evidence.
+    with outbox.connection() as c:
+        for m,r,e in rows:
+            if datetime.fromisoformat(m) in confirmed:
+                c.execute("DELETE FROM recorder_estimates WHERE minute=? AND recovered_at=? AND evidence_json=?",(m,r,e))
+        remaining=c.execute("SELECT COUNT(*) FROM recorder_estimates").fetchone()[0]
+        if remaining==0:
+            c.execute("DROP TABLE recorder_estimates")
+    return remaining,remaining==0
+
 
 
 def read_recorder(token, entities, start, end):
@@ -82,21 +189,29 @@ class RecorderRecovery:
         self.outbox,self.token,self.entities,self.db=outbox,token,{k:entities[k] for k in CHANNELS},db
         self.state,self.lock,self.log,self.stop,self.clock,self.reader=state,lock,log,stop,clock,reader
         self.cursor=None
-        with outbox.connection() as c:
-            c.execute("""CREATE TABLE IF NOT EXISTS recorder_estimates (
-                minute TEXT PRIMARY KEY, recovered_at TEXT NOT NULL, evidence_json TEXT NOT NULL)""")
+        self.archive=RecorderArchive(db)
+        self.schema_ready=False
+        self.legacy_done=False
 
     def publish(self,**status):
         with self.lock: self.state["minute_recorder_recovery"]=dict(contract="CORE_RECORDER_MINUTE_SHADOW_V1",
-            research_only=True,eligible_for_live_settlement=False,**status)
+            research_only=True,eligible_for_live_settlement=False,storage="MariaDB",
+            archive_table=TABLE,**status)
 
     def tick(self):
         at=utc(self.clock());end=minute(at)-timedelta(minutes=5);start=end-timedelta(hours=24)
         try:
+            if not self.schema_ready:
+                self.archive.ensure()
+                self.schema_ready=True
+            if not self.legacy_done:
+                remaining,self.legacy_done=migrate_legacy_archive(self.outbox,self.archive)
+                if not self.legacy_done:
+                    self.publish(state="MIGRATING_LEGACY",checked_at_utc=at.isoformat(),
+                                 legacy_remaining=remaining,archive_capacity=MAX_ROWS,error=None)
+                    return
             raw=read_minute_counts(self.db,start,end)
-            with self.outbox.connection() as c:
-                stored={datetime.fromisoformat(r[0]) for r in c.execute("SELECT minute FROM recorder_estimates WHERE minute>=? AND minute<?",(start.isoformat(),end.isoformat()))}
-                total=c.execute("SELECT COUNT(*) FROM recorder_estimates").fetchone()[0]
+            stored,total=self.archive.window(start,end)
             missing=[start+i*MINUTE for i in range(1440) if start+i*MINUTE not in raw]
             # Do not recover pending genuine captures; they will be replayed.
             _,oldest=self.outbox.view()
@@ -110,17 +225,16 @@ class RecorderRecovery:
                 self.cursor=lower
                 payload=self.reader(self.token,self.entities,lower,min(end,upper))
                 found=estimates(payload,self.entities,group)
-                with self.outbox.connection() as c:
-                    for m,e in list(found.items())[:max(0,MAX_ROWS-total)]:
-                        c.execute("INSERT OR IGNORE INTO recorder_estimates VALUES (?,?,?)",
-                                  (m.isoformat(),at.isoformat(),json.dumps(e,allow_nan=False)))
-                        stored.add(m)
+                confirmed=self.archive.put([(m,at,e) for m,e in found.items()])
+                stored.update(confirmed)
+                total+=len(confirmed)
             recovered=sum(m in stored for m in missing)
             self.publish(state="IDLE" if recovered==len(missing) else "FULL" if total>=MAX_ROWS else "PARTIAL",
                          checked_at_utc=at.isoformat(),missing_minutes=len(missing),
                          recovered_estimates=recovered,unrecovered_minutes=len(missing)-recovered,
-                         archive_capacity=MAX_ROWS,error=None)
+                         archive_capacity=MAX_ROWS,archive_rows=total,error=None)
         except Exception as exc:
+            self.schema_ready=False
             self.log.warning("Core Recorder shadow recovery: %s",type(exc).__name__)
             self.publish(state="RETRYING",checked_at_utc=at.isoformat(),error="RECORDER_OR_SQL_ERROR")
 
