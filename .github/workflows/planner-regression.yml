@@ -84,4 +84,6 @@ jobs:
         env:
           EMS_TEST_MARIADB_HOST: 127.0.0.1
           EMS_TEST_MARIADB_PORT: ${{ job.services.mariadb.ports[3306] }}
-        run: python -m unittest discover -s ems_gpt_core/tests -p 'test_published_forecast_mariadb.py' -v
+        run: |
+          python -m unittest discover -s ems_gpt_core/tests -p 'test_published_forecast_mariadb.py' -v
+          python -m unittest discover -s ems_gpt_core/tests -p 'test_recorder_minute_mariadb.py' -v
