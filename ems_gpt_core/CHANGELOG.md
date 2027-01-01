@@ -1,3 +1,9 @@
+## 0.41.18
+
+- Niezależny od planera kolektor: próba na każdej minucie UTC, od 3 s, bez dryfu i bez wstecznego datowania. Trwała kolejka SQLite (/data, 1440 prób) i osobny zapis SQL z ponowieniem oraz deduplikacją; zamknięcie kwadransa czeka na jego rzeczywiste próbki.
+- Kontrola świeżości przed planowaniem i wykonaniem (maksymalnie 90 s lub dotychczasowy niższy próg). Monitor ciągłości w API statusu.
+- Odzysk z Recorder w oddzielnym lokalnym archiwum shadow (24 h, maks. 10080 rekordów), bez publikowania szacunków jako live. Bez zmian schematu MariaDB, progów HP i solvera.
+
 ## 0.41.17
 
 - Najpierw plan z pełnymi celami SOC. Wyłącznie po fizycznej niewykonalności i dowodzie, że optymistyczne maksimum jest niższe od konkretnego ekonomicznego celu dobowego, weryfikowana jest najwyższa zweryfikowana wartość w ograniczonym wyszukiwaniu na siatce SOC 0,1 p.p. Nie obniża to rezerwy technicznej, nie otwiera SELL do zakupu i nie osłabia pozostałych osiągalnych celów.

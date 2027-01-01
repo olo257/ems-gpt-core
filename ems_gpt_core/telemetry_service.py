@@ -42,7 +42,7 @@ def build_telemetry(a: TelemetryAdapters):
         return value
 
 
-    def capture_telemetry() -> bool:
+    def collect_telemetry():
         clock = local_now()
         shared_from = activation(OPTIONS.get("shared_temperature_from_utc"))
         wanted = {k:v for k,v in ENTITIES.items() if not (
@@ -52,6 +52,9 @@ def build_telemetry(a: TelemetryAdapters):
         clock = local_now()
         if shared_from is not None and utc(clock) >= shared_from:
             states.pop("outside_temperature",None)
+        return clock, states
+
+    def persist_telemetry(clock, states, *, idempotent=False) -> bool:
         available = sum(value is not None for value in states.values())
         active = slot_start(clock)
         now = clock.replace(tzinfo=None)
@@ -81,6 +84,17 @@ def build_telemetry(a: TelemetryAdapters):
                                                "mode": direct_mode, "source": battery_source,
                                                "direct_power_w": direct_power}
         with db() as conn, conn.cursor() as cur:
+            if idempotent:
+                # Single writer. A restart can overlap the last minute of the
+                # former process, or retry a commit whose ACK was lost.
+                floor = now.replace(second=0, microsecond=0)
+                cur.execute("""SELECT captured_at FROM ems_gpt_telemetry_snapshots
+                    WHERE slot_id=%s AND captured_at >= %s AND captured_at < %s
+                    ORDER BY captured_at LIMIT 1""", (slot_id, floor, floor+timedelta(minutes=1)))
+                existing = cur.fetchone()
+                if existing:
+                    # Only our exact original capture is proof for this worker.
+                    return existing["captured_at"] == now and available > 0
             cur.execute("""SELECT price_sell_pln_kwh,price_buy_pln_kwh FROM ems_gpt_slots
               WHERE slot_start=%s LIMIT 1""", (start,))
             price_row = cur.fetchone() or {}
@@ -118,4 +132,8 @@ def build_telemetry(a: TelemetryAdapters):
                int((active.utcoffset() or timedelta()).total_seconds()//60),int(active.fold),active.date(),slot_index))
         return available > 0
 
-    return SimpleNamespace(capture_telemetry=capture_telemetry, power_w=power_w)
+    def capture_telemetry() -> bool:
+        return persist_telemetry(*collect_telemetry())
+
+    return SimpleNamespace(capture_telemetry=capture_telemetry, collect_telemetry=collect_telemetry,
+                           persist_telemetry=persist_telemetry, power_w=power_w)

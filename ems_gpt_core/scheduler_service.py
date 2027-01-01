@@ -171,6 +171,7 @@ class SchedulerAdapters:
     capture_appliances: Callable
     maintain_backup: Callable
     publish_current_prices: Callable
+    telemetry_health: Callable | None = None
 
 
 def update_latched_module_health(state):
@@ -218,12 +219,15 @@ def run_scheduler(a: SchedulerAdapters) -> None:
         key = start.isoformat()
         error = None
         try:
-            telemetry_ok = a.capture_telemetry()
-            health = update_telemetry_health(
-                a.state, a.lock, telemetry_ok, datetime.now(timezone.utc),
-                int(a.options.get("telemetry_degraded_seconds", 120)),
-                int(a.options.get("telemetry_stale_seconds", 300)),
-            )
+            if a.telemetry_health is not None:
+                telemetry_ok, health = a.telemetry_health()
+            else:
+                telemetry_ok = a.capture_telemetry()
+                health = update_telemetry_health(
+                    a.state, a.lock, telemetry_ok, datetime.now(timezone.utc),
+                    int(a.options.get("telemetry_degraded_seconds", 120)),
+                    int(a.options.get("telemetry_stale_seconds", 300)),
+                )
             if not telemetry_ok:
                 telemetry_was_lost = True
             elif telemetry_was_lost:
@@ -341,6 +345,8 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                     raise
             with a.lock:
                 planner_retry_ready = planner_retry_allowed(a.state, clock)
+            if a.telemetry_health is not None:
+                telemetry_ok, health = a.telemetry_health()
             trigger = {"reasons": []}
             if telemetry_ok and (rce_done or SEASON_KEY in a.options):
                 trigger = inspect_replan_inputs(
@@ -435,6 +441,8 @@ def run_scheduler(a: SchedulerAdapters) -> None:
             with a.lock:
                 planner_failure = a.state.get("planner_failure_latched")
                 ppd_failure = a.state.get("ppd_failure_latched")
+            if a.telemetry_health is not None:
+                telemetry_ok, health = a.telemetry_health()
             if should_dispatch_executor_commands(telemetry_ok, planner_failure, ppd_failure):
                 a.stage_executor_commands()
                 a.dispatch_ready_commands()
@@ -455,6 +463,8 @@ def run_scheduler(a: SchedulerAdapters) -> None:
                     last_diag = cur.fetchone()["v"]
                 if last_diag is None or a.local_now().replace(tzinfo=None) - last_diag >= timedelta(minutes=10):
                     a.run_serialized("diagnostics", a.generate_diagnostic_report, "scheduled")
+            if a.telemetry_health is not None:
+                telemetry_ok, health = a.telemetry_health()
             with a.lock:
                 update_latched_module_health(a.state)
                 a.state["database"] = "CONNECTED"
