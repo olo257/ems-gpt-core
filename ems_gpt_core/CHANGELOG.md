@@ -1,3 +1,8 @@
+## 0.41.20
+
+- Odzysk Recorder w MariaDB obejmuje 7 dni UTC, z buforem 5 minut; jedna godzina historii na przebieg, naprzemiennie ostatnia doba i starsze luki. Zachowany limit archiwum, INSERT-only oraz oddzielne pokrycie 24 h i 7 dni.
+- Bez zmian kolektora live, danych historycznych, solvera, sterowania lub progów rozliczeń. Duplikaty pozostają dowodami, nie są automatycznie usuwane.
+
 ## 0.41.19
 
 - Archiwum szacunków Recorder wyłącznie w dedykowanej tabeli MariaDB `ems_gpt_core_recorder_minute_shadow`, INSERT-only. SQLite pozostaje lokalną awaryjną kolejką rzeczywistych pomiarów.
