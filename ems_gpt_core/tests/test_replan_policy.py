@@ -382,7 +382,7 @@ class SchedulerMinuteDispatchTests(unittest.TestCase):
         args.update(options={},state={'modules':{}},lock=Lock(),db=lambda:Connection(),
                     local_now=lambda:datetime(2026,10,20,15,32),
                     slot_start=lambda _:datetime(2026,10,20,15,30),
-                    capture_telemetry=Mock(return_value=True),
+                    capture_telemetry=Mock(return_value=True),telemetry_health=None,
                     publish_current_prices=Mock(return_value={'status':'OK'}))
         args['run_serialized']=lambda _,fn,*values:fn(*values)
         def publish(*_args):

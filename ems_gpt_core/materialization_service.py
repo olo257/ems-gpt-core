@@ -88,8 +88,10 @@ def build_materializations(a: MaterializationAdapters):
     OPTIONS, APP_VERSION = a.options, a.app_version
     db, local_now, slot_start, record_event = a.db, a.local_now, a.slot_start, a.record_event
 
-    def close_finished_slots() -> int:
+    def close_finished_slots(cutoff=None) -> int:
         current = slot_start().replace(tzinfo=None)
+        if cutoff is not None:
+            current = min(current, cutoff)
         with db() as conn, conn.cursor() as cur:
             cur.execute("""SELECT slot_start,slot_end FROM ems_gpt_slots
               WHERE slot_end<=%s AND actual_recorded_at IS NULL

@@ -35,12 +35,14 @@ from recovery_service import RecoveryAdapters, build_recovery
 from runtime_service import build_runtime
 from todo_service import TodoService
 from telemetry_service import TelemetryAdapters, build_telemetry
+from minute_collector import MinuteCollector, Outbox
+from recorder_minute_recovery import RecorderRecovery
 from temperature_service import TemperatureWorker, configuration as temperature_configuration
 from temperature_view import read_temperature_view
 from time_service import TimeAdapters, build_time_service
 
 APP_NAME = "EMS-GPT Core"
-APP_VERSION = "0.41.17"
+APP_VERSION = "0.41.18"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 RUNTIME_SETTINGS_PATH = DATA_DIR / "runtime-settings.json"
@@ -384,11 +386,14 @@ def complete_rce_cycle(result: dict, run_type: str) -> dict:
     return completed
 
 
-def engine_loop() -> None:
+def engine_loop(collector) -> None:
+    def close_when_persisted():
+        cutoff, known = collector.closure_cutoff()
+        return close_finished_slots(cutoff) if known else 0
     run_scheduler(SchedulerAdapters(
         options=OPTIONS, state=STATE, lock=LOCK, log=LOG, db=db, local_now=local_now,
         slot_start=slot_start, capture_telemetry=capture_telemetry,
-        close_finished_slots=close_finished_slots, backfill_execution_details=backfill_execution_details,
+        telemetry_health=collector.health, close_finished_slots=close_when_persisted, backfill_execution_details=backfill_execution_details,
         run_serialized=run_serialized, rebuild_recovery_materializations=rebuild_recovery_materializations,
         learn_missing_load=learn_missing_load, expire_process_overrides=expire_process_overrides,
         expire_stale_commands=expire_stale_commands, maintain_todo_archive=maintain_todo_archive,
@@ -459,6 +464,7 @@ def main() -> None:
     server = ThreadingHTTPServer(("0.0.0.0", 8099), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
+    collector = None
     try:
         PERFORMANCE.start()
         initialize()
@@ -466,11 +472,23 @@ def main() -> None:
                      "INFO" if startup_executor["mode"] == "LIVE" else "WARNING")
         temperature_worker = TemperatureWorker(db=db, token=SUPERVISOR_TOKEN, options=OPTIONS, log=LOG)
         threading.Thread(target=temperature_worker.loop, daemon=True, name="quarter-temperature").start()
-        threading.Thread(target=engine_loop, daemon=True).start()
+        collector = MinuteCollector(collect=_TELEMETRY.collect_telemetry,
+            persist=_TELEMETRY.persist_telemetry, outbox=Outbox(DATA_DIR / "telemetry-outbox.sqlite3"),
+            state=STATE, lock=LOCK, log=LOG, options=OPTIONS, zone=TZ,
+            db=lambda: db(read_timeout=5, write_timeout=5))
+        threading.Thread(target=collector.capture_loop, daemon=True, name="minute-telemetry").start()
+        threading.Thread(target=collector.writer_loop, daemon=True, name="minute-sql-writer").start()
+        minute_recovery = RecorderRecovery(outbox=collector.outbox, token=SUPERVISOR_TOKEN,
+            entities=ENTITIES, db=lambda: db(read_timeout=5, write_timeout=5),
+            state=STATE, lock=LOCK, log=LOG, stop=collector.stop)
+        threading.Thread(target=minute_recovery.loop, daemon=True, name="minute-recorder-shadow").start()
+        threading.Thread(target=engine_loop, args=(collector,), daemon=True).start()
         threading.Thread(target=startup_database_audit, daemon=True).start()
         LOG.info("%s %s started; executor=%s", APP_NAME, APP_VERSION, startup_executor["mode"])
         server_thread.join()
     finally:
+        if collector is not None:
+            collector.stop.set()
         PERFORMANCE.stop()
         server.shutdown()
         server.server_close()
