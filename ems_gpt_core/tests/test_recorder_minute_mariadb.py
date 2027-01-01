@@ -87,8 +87,8 @@ class LocalMigrationTests(unittest.TestCase):
             clock=lambda:LATER,reader=Mock())
         worker.archive=self.archive
         end=LATER.replace(second=0,microsecond=0)-timedelta(minutes=5)
-        start=end-timedelta(hours=24)
-        raw={start+timedelta(minutes=i):1 for i in range(1440) if start+timedelta(minutes=i)!=START}
+        start=end-timedelta(days=7)
+        raw={start+timedelta(minutes=i):1 for i in range(10080) if start+timedelta(minutes=i)!=START}
         self.archive.window.return_value=(set(),0)
         self.archive.put.return_value={START}
         with patch("recorder_minute_recovery.read_minute_counts",return_value=raw),patch(
@@ -101,6 +101,34 @@ class LocalMigrationTests(unittest.TestCase):
             worker.tick()
             self.archive.put.assert_not_called()
         self.assertEqual(tables(self.box),{"pending"})
+
+    def test_seven_day_daily_bounds_and_recent_priority(self):
+        state={}
+        reader=Mock(return_value=[])
+        worker=RecorderRecovery(outbox=self.box,token="test",entities={k:"sensor."+k for k in CHANNELS},
+            db=Mock(),state=state,lock=threading.Lock(),log=Mock(),stop=threading.Event(),
+            clock=lambda:LATER,reader=reader)
+        worker.archive=self.archive
+        end=LATER-timedelta(minutes=5)
+        start=end-timedelta(days=7)
+        historic=START-timedelta(days=6)
+        raw={start+timedelta(minutes=i):1 for i in range(10080)
+             if start+timedelta(minutes=i) not in (START,historic)}
+        self.archive.window.return_value=(set(),0)
+        self.archive.put.return_value=set()
+        with patch("recorder_minute_recovery.read_minute_counts",return_value=raw) as read:
+            worker.tick()
+            self.assertEqual(read.call_count,7)
+            for args in read.call_args_list:
+                self.assertEqual(args.args[2]-args.args[1],timedelta(days=1))
+            self.assertEqual(reader.call_args.args[2],START)
+            self.assertEqual(state["minute_recorder_recovery"]["missing_minutes"],2)
+            self.assertEqual(state["minute_recorder_recovery"]["coverage_24h"]["missing_minutes"],1)
+            worker.tick()
+            self.assertEqual(reader.call_args.args[2],historic)
+            self.assertEqual(state["minute_recorder_recovery"]["expected_minutes"],10080)
+            self.assertFalse(state["minute_recorder_recovery"]["eligible_for_live_settlement"])
+
 
 @unittest.skipUnless(os.environ.get("EMS_TEST_MARIADB_HOST"),"isolated MariaDB not configured")
 class RealMariaDBTests(unittest.TestCase):
