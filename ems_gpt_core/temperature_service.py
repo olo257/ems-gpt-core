@@ -17,6 +17,8 @@ UTC = timezone.utc
 SLOT = timedelta(minutes=15)
 GRACE = timedelta(minutes=2)
 LOOKBACK = timedelta(days=7)
+RECENT_LOOKBACK = timedelta(days=4)
+RECOVERY_HOURS = 6
 SOURCE = "HA_RECORDER_TIME_WEIGHTED_V1"
 ESTIMATED_SOURCE = "NEIGHBOR_MEAN_15M_V1"
 TABLE = "ems_gpt_core_temperature_15"
@@ -197,6 +199,34 @@ def read_history(token, entities, start, end):
     return parse_history(json.loads(raw), entities, start, end)
 
 
+def recovery_order(missing, end, recent_cursor=None, older_cursor=None):
+    """Newest hour plus bounded rotation: 4 recent, 1 older, unused quota shared.
+
+    The newest hour always gets a retry; rotating the other two queues avoids
+    starvation even for permanently unavailable hours. The cutoff is independent
+    of data quality, and no new quarter is qualified by this scheduler.
+    """
+    hours = sorted(missing)
+    if not hours:
+        return [], recent_cursor, older_cursor
+    newest = hours.pop()
+    cutoff = (end-RECENT_LOOKBACK).replace(minute=0)
+    recent = sorted((h for h in hours if h >= cutoff), reverse=True)
+    older = [h for h in hours if h < cutoff]
+    if recent_cursor is not None:
+        recent = [h for h in recent if h < recent_cursor]+[h for h in recent if h >= recent_cursor]
+    if older_cursor is not None:
+        older = [h for h in older if h > older_cursor]+[h for h in older if h <= older_cursor]
+    budget = RECOVERY_HOURS-1
+    n_recent = min(len(recent),budget-1 if older else budget)
+    n_older = min(len(older),budget-n_recent)
+    n_recent = min(len(recent),budget-n_older)
+    chosen_recent, chosen_older = recent[:n_recent],older[:n_older]
+    return ([newest,*chosen_recent,*chosen_older],
+            chosen_recent[-1] if chosen_recent else recent_cursor,
+            chosen_older[-1] if chosen_older else older_cursor)
+
+
 class TemperatureWorker:
     def __init__(self, *, db, token, options, log, clock=lambda: datetime.now(UTC), reader=read_history):
         self.db, self.token, self.log, self.clock, self.reader = db, token, log, clock, reader
@@ -213,7 +243,8 @@ class TemperatureWorker:
             raise ValueError("additional temperature sensors must be distinct")
         if self.start is not None:
             self.entities.update({f"room_{i}":eid for i,eid in enumerate(extra)})
-        self.cursor = None
+        self.recent_cursor = None
+        self.older_cursor = None
 
     def tick(self):
         if self.start is None:
@@ -240,19 +271,11 @@ class TemperatureWorker:
             if needed:
                 missing.setdefault(t.replace(minute=0), []).extend((t,eid) for eid in needed)
             t += SLOT
-        order = sorted(missing)
-        if order:
-            # Always try the most recent missing hour; rotate older work.
-            newest = order[-1]
-            older = order[:-1]
-            if self.cursor is not None:
-                older = [x for x in older if x > self.cursor] + [x for x in older if x <= self.cursor]
-            order = [newest, *older[:5]]
+        order, self.recent_cursor, self.older_cursor = recovery_order(
+            missing,end,self.recent_cursor,self.older_cursor)
         inserted = 0
         unresolved = []
         for hour in order:
-            if hour != order[0]:
-                self.cursor = hour
             a,b = max(scan_start,hour), min(end,hour+timedelta(hours=1))
             try:
                 events = self.reader(self.token, self.entities, a, b)

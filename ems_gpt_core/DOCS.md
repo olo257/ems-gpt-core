@@ -737,3 +737,10 @@ wyklucza historyczny kontekst HP, nie blokuje kolektora ani planera Core.
 
 ### Dodatkowe temperatury pomieszczeń (0.41.22)
 Opcja `additional_temperature_entities`: lista identyfikatorów encji sensor rozdzielonych przecinkiem (maks. 12), odrębna od salonu i ogrodu. Core zapisuje do istniejącej tabeli `ems_gpt_core_temperature_15` pełne zamknięte kwadranse; odzysk do 7 dni, bez zmiany mapowania salon/ogród ani planera. Nie rozszerzać uprawnień HP; HP tylko SELECT. Estymacje są oznaczone i nie kwalifikują się do ścisłej kalibracji stref.
+
+### Priorytet odzysku temperatur (0.41.23)
+Najnowsza godzina z lukami zawsze pierwsza; pozostały limit to cztery godziny
+z ostatnich 96 h (rotacja od najnowszych) i jedna starsza (rotacja od najstarszych).
+Wolna pula przechodzi do drugiej kolejki. Nadal maksymalnie sześć odczytów
+godzinowych w cyklu 15 min i okno odzysku do 7 dni. Nie zmienia metod obliczeń,
+proweniencji, znaczników dostępności, kwalifikacji ani sterowania.

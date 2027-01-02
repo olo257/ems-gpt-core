@@ -120,6 +120,46 @@ class CanonicalTests(TestCase):
         self.assertEqual(reader.call_count,6)
         self.assertEqual(reader.call_args_list[0].args[2],now-timedelta(hours=1,minutes=2))
 
+    def test_recent_recovery_priority_and_old_backlog_fairness(self):
+        end=START+timedelta(days=7)
+        hours=[START+timedelta(hours=i) for i in range(168)]
+        recent_cursor=older_cursor=None
+        visited=set()
+        for _ in range(72):
+            order,recent_cursor,older_cursor=t.recovery_order(hours,end,recent_cursor,older_cursor)
+            self.assertEqual(len(order),6)
+            self.assertEqual(len(set(order)),6)
+            self.assertEqual(order[0],hours[-1])
+            self.assertTrue(all(h>=end-timedelta(days=4) for h in order[1:5]))
+            self.assertLess(order[-1],end-timedelta(days=4))
+            visited.update(order)
+        self.assertEqual(visited,set(hours))
+    def test_recovery_borrows_unused_quota_and_progresses_after_failure(self):
+        end=START+timedelta(days=7)
+        recent=[end-timedelta(hours=h) for h in range(1,9)]
+        old=[START]
+        order,rc,oc=t.recovery_order(recent+old,end)
+        self.assertEqual(order,[*recent[:5],*old])
+        order2,_,_=t.recovery_order(recent+old,end,rc,oc)
+        self.assertEqual(order2[0],recent[0])
+        self.assertIn(recent[5],order2)
+        self.assertEqual(len(t.recovery_order(recent,end)[0]),6)
+        self.assertEqual(len(t.recovery_order(old+recent[:1],end)[0]),2)
+        self.assertEqual(t.recovery_order([],end)[0],[])
+    def test_recent_priority_in_worker_without_expanding_requests(self):
+        db=FakeDatabase();reader=Mock(return_value={})
+        now=START+timedelta(days=7,minutes=2)
+        w=t.TemperatureWorker(db=db,token="x",options=OPT,log=Mock(),clock=lambda:now,reader=reader)
+        w.tick()
+        calls=[c.args[2] for c in reader.call_args_list]
+        self.assertEqual(calls[:5],[START+timedelta(hours=h) for h in range(167,162,-1)])
+        self.assertEqual(calls[-1],START)
+        reader.reset_mock();w.tick()
+        calls=[c.args[2] for c in reader.call_args_list]
+        self.assertEqual(calls[0],START+timedelta(hours=167))
+        self.assertEqual(calls[1],START+timedelta(hours=162))
+        self.assertEqual(calls[-1],START+timedelta(hours=1))
+
     def test_core_minute_telemetry_omits_outdoor_and_keeps_complete(self):
         from telemetry_service import TelemetryAdapters, build_telemetry
         from entity_mapping_service import ENTITY_KEYS
