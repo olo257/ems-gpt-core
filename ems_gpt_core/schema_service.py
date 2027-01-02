@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from temperature_service import SCHEMA as TEMPERATURE_SCHEMA
+from temperature_service import SCHEMA as TEMPERATURE_SCHEMA, MAPPING_SCHEMA
 
 _SLOT_ID_BACKFILL_KEY = "slot_id_backfill_batched_0_38_8"
 _SLOT_ID_TABLES = (
@@ -89,6 +89,7 @@ def _backfill_slot_ids_batched(conn, cur) -> dict:
 def ensure_runtime_schema(*, db, app_version: str) -> None:
     statements = [
         TEMPERATURE_SCHEMA,
+        MAPPING_SCHEMA,
         "ALTER TABLE ems_gpt_slots ADD COLUMN IF NOT EXISTS actual_temperature_recorded_at DATETIME(6) NULL",
         """CREATE TABLE IF NOT EXISTS ems_gpt_core_consumption_forecasts (
           slot_start DATETIME(6) PRIMARY KEY, batch_id VARCHAR(36) NOT NULL,

@@ -29,6 +29,43 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS ems_gpt_core_temperature_15 (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
 
 
+MAPPING_TABLE = "ems_gpt_core_temperature_source_history"
+MAPPING_SCHEMA = """CREATE TABLE IF NOT EXISTS ems_gpt_core_temperature_source_history (
+  effective_from_utc DATETIME(6) NOT NULL,
+  effective_until_utc DATETIME(6) NULL,
+  room_entity_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  outdoor_entity_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  recorded_at_utc DATETIME(6) NOT NULL,
+  source VARCHAR(48) NOT NULL,
+  evidence VARCHAR(255) NOT NULL,
+  PRIMARY KEY(effective_from_utc)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+
+
+def record_mapping(db, entities, observed):
+    """Append configuration observations only; never infer or backdate a switch.
+
+    Bounded historical intervals may be inserted by a DBA only from dated
+    configuration evidence. A subsequent observation ends the prior mapping.
+    """
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT room_entity_id,outdoor_entity_id,effective_until_utc,source FROM "
+                    +MAPPING_TABLE+" WHERE effective_from_utc<=%s"
+                    " ORDER BY effective_from_utc DESC LIMIT 1", (sqltime(observed),))
+        last = cur.fetchone()
+        if (last and last["source"] == "CONFIG_OBSERVED_V1"
+                and last["effective_until_utc"] is None
+                and last["room_entity_id"] == entities["room"]
+                and last["outdoor_entity_id"] == entities["outdoor"]):
+            return False
+        cur.execute("INSERT INTO "+MAPPING_TABLE+
+                    " (effective_from_utc,effective_until_utc,room_entity_id,outdoor_entity_id,"
+                    "recorded_at_utc,source,evidence) VALUES (%s,NULL,%s,%s,UTC_TIMESTAMP(6),%s,%s)",
+                    (sqltime(observed),entities["room"],entities["outdoor"],
+                     "CONFIG_OBSERVED_V1","Core configured sensor roles at runtime"))
+        return True
+
+
 def utc(value):
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -256,6 +293,11 @@ class TemperatureWorker:
         if self.start is None:
             return
         while True:
+            try:
+                record_mapping(self.db, self.entities, utc(self.clock()))
+            except Exception:
+                # A metadata outage must never interrupt actual recovery.
+                self.log.warning("Temperature source history unavailable; historical qualification must fail closed")
             try:
                 self.log.info("Quarter temperature recovery: %s", self.tick())
             except Exception:

@@ -1,3 +1,7 @@
+## 0.41.21
+
+- Append-only historia przypisania czujników temperatury Core, bez antydatowania i bez wpływu na planer.
+
 ## 0.41.20
 
 - Odzysk Recorder w MariaDB obejmuje 7 dni UTC, z buforem 5 minut; jedna godzina historii na przebieg, naprzemiennie ostatnia doba i starsze luki. Zachowany limit archiwum, INSERT-only oraz oddzielne pokrycie 24 h i 7 dni.
