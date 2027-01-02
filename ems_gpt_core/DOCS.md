@@ -723,3 +723,14 @@ API /api/status: minute_collector (kolejka, stan, ostatnia próba i zatwierdzeni
 
 ### Odzysk minutowy 0.41.20
 Okno Recorder: 7 dni UTC (10080 minut, kończy się 5 minut przed bieżącą minutą). Odczyty telemetrii w siedmiu ograniczonych przedziałach dobowych; najwyżej jedna godzina historii HA co 5 minut, naprzemiennie nowe i starsze luki, z pominięciem oczekujących oryginalnych próbek. Status zawiera osobne `coverage_24h`, `lookback_days` i granice okna. Zachowany limit 10080 rekordów archiwum (po zapełnieniu FULL, bez automatycznego kasowania). Nie zmienia rozliczeń live ani nie usuwa duplikatów.
+
+### Historia źródeł temperatury (0.41.21)
+Tabela `ems_gpt_core_temperature_source_history` jest własnością Core. Rejestruje
+obserwację konfiguracji z czasem rzeczywistym i identyfikatorem obu encji;
+restart bez zmiany nie dopisuje rekordu. HP otrzymuje wyłącznie SELECT.
+Nie utożsamia się daty pierwszego pomiaru ani globalnego cutover z datą zmiany
+konfiguracji. Historyczne przedziały można dodać wyłącznie na podstawie
+udokumentowanej konfiguracji (źródło `AUDITED_CONFIG_V1`, niepusty dowód,
+jawny koniec przedziału, rzeczywisty czas zapisu). Nie wolno zmieniać
+znaczników dostępności pomiarów. Brak lub konflikt historii jest jawny i
+wyklucza historyczny kontekst HP, nie blokuje kolektora ani planera Core.
