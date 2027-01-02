@@ -29,9 +29,9 @@ class FakeDatabase:
         self.statements.append((sql,params))
         self.rowcount=0
         if sql.startswith("SELECT"):
-            ids=params[:2]
+            ids=params[:-2]
             self.result=[dict(entity_id=e,slot_start_utc=a) for e,a in self.rows
-                         if e in ids and params[2]<=a<params[3]]
+                         if e in ids and params[-2]<=a<params[-1]]
         elif sql.startswith("INSERT"):
             e,a,v,source=params
             if (e,a) not in self.rows:
@@ -84,6 +84,24 @@ class CanonicalTests(TestCase):
         self.assertEqual(reader.call_count,1)
         self.assertIn("actual_temperature_c IS NULL",db.projections[-1][0])
         self.assertNotIn("actual_recorded_at=",db.projections[-1][0])
+    def test_additional_independent_temperatures(self):
+        db=FakeDatabase()
+        reader=Mock(side_effect=lambda token,ids,a,b:{eid:[(a,21)] for eid in ids.values()})
+        opts=dict(OPT,additional_temperature_entities="sensor.a,sensor.b,sensor.c")
+        worker=t.TemperatureWorker(db=db,token="test",options=opts,log=Mock(),
+            clock=lambda:START+timedelta(hours=1,minutes=2),reader=reader)
+        self.assertEqual(worker.tick()["inserted"],80) # 20 current + 5 older hours x 3 sensors
+        self.assertEqual(len(db.rows),80)
+        self.assertTrue(all(e not in ENTITIES.values() for (e,t0) in db.rows if t0<t.sqltime(START)))
+        self.assertEqual(worker.tick()["inserted"],72) # rotating six older hours, no overwrites
+        self.assertEqual(len(db.rows),152)
+        self.assertEqual(db.projections[0][1][0],"sensor.outdoor")
+        with self.assertRaises(ValueError):
+            t.TemperatureWorker(db=db,token="x",options=dict(OPT,additional_temperature_entities="sensor.room"),log=Mock())
+        events=t.parse_history([[dict(state("room",START,22),entity_id="sensor.a")]],
+            {"room_0":"sensor.a"},START,START+t.SLOT)
+        self.assertEqual(events["sensor.a"],[(START,22.)])
+
     def test_outage_and_retry_independent_sensors(self):
         db=FakeDatabase();log=Mock()
         reader=Mock(return_value={"sensor.room":[(START,22)],"sensor.outdoor":[(START,None)]})

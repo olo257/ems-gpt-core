@@ -140,7 +140,7 @@ def parse_history(payload, entities, start, end):
                 continue
             if (t < start and values) or (values and t <= values[-1][0]):
                 raise ValueError("invalid history ordering")
-            values.append((t, temperature(state, LIMITS[reverse[eid]])))
+            values.append((t, temperature(state, LIMITS.get(reverse[eid], LIMITS["room"]))))
         result[eid] = values
     return result
 
@@ -201,6 +201,18 @@ class TemperatureWorker:
     def __init__(self, *, db, token, options, log, clock=lambda: datetime.now(UTC), reader=read_history):
         self.db, self.token, self.log, self.clock, self.reader = db, token, log, clock, reader
         self.start, self.entities = configuration(options)
+        # These are independent, explicitly configured physical sensors. The
+        # primary room/outdoor mapping and planner projection remain unchanged.
+        extra = options.get("additional_temperature_entities", "")
+        if not isinstance(extra, str):
+            raise ValueError("additional temperatures must be a comma separated string")
+        extra = [x.strip() for x in extra.split(",") if x.strip()]
+        if (len(extra)>12 or len(set(extra))!=len(extra) or
+                any(not re.fullmatch(r"sensor\.[a-z0-9_]+", x) for x in extra) or
+                set(extra)&set(self.entities.values())):
+            raise ValueError("additional temperature sensors must be distinct")
+        if self.start is not None:
+            self.entities.update({f"room_{i}":eid for i,eid in enumerate(extra)})
         self.cursor = None
 
     def tick(self):
@@ -212,15 +224,19 @@ class TemperatureWorker:
         if start >= end:
             return {"enabled": True, "inserted": 0, "missing": 0}
         ids = tuple(self.entities.values())
+        # New explicitly named sensors have their own measured Recorder history;
+        # never backdate the original two-channel mapping or planner projection.
+        extra_ids = {eid for role,eid in self.entities.items() if role not in ("room","outdoor")}
+        scan_start = min(start,end-LOOKBACK) if extra_ids else start
         with self.db() as conn, conn.cursor() as cur:
             cur.execute("SELECT entity_id,slot_start_utc FROM "+TABLE+
-                        " WHERE entity_id IN (%s,%s) AND slot_start_utc >=%s AND slot_start_utc <%s",
-                        (*ids, sqltime(start), sqltime(end)))
+                        " WHERE entity_id IN ("+",".join(["%s"]*len(ids))+") AND slot_start_utc >=%s AND slot_start_utc <%s",
+                        (*ids, sqltime(scan_start), sqltime(end)))
             present = {(r["entity_id"], r["slot_start_utc"]) for r in cur.fetchall()}
         missing = {}
-        t = start
+        t = scan_start
         while t < end:
-            needed = [eid for eid in ids if (eid,sqltime(t)) not in present]
+            needed = [eid for eid in ids if (eid in extra_ids or t>=start) and (eid,sqltime(t)) not in present]
             if needed:
                 missing.setdefault(t.replace(minute=0), []).extend((t,eid) for eid in needed)
             t += SLOT
@@ -237,7 +253,7 @@ class TemperatureWorker:
         for hour in order:
             if hour != order[0]:
                 self.cursor = hour
-            a,b = max(start,hour), min(end,hour+timedelta(hours=1))
+            a,b = max(scan_start,hour), min(end,hour+timedelta(hours=1))
             try:
                 events = self.reader(self.token, self.entities, a, b)
                 batch_count = 0
@@ -262,12 +278,12 @@ class TemperatureWorker:
         if unresolved:
             with self.db() as conn, conn.cursor() as cur:
                 for t,eid in unresolved:
-                    if t-SLOT < self.start or t+SLOT >= end:
+                    if t-SLOT < (scan_start if eid in extra_ids else self.start) or t+SLOT >= end:
                         continue
                     cur.execute("SELECT slot_start_utc,temperature_c,source FROM "+TABLE+
                                 " WHERE entity_id=%s AND source=%s AND slot_start_utc IN (%s,%s)",
                                 (eid,SOURCE,sqltime(t-SLOT),sqltime(t+SLOT)))
-                    limits = LIMITS[next(k for k,v in self.entities.items() if v==eid)]
+                    limits = LIMITS.get(next(k for k,v in self.entities.items() if v==eid), LIMITS["room"])
                     v = neighbor_mean(cur.fetchall(),t,limits)
                     if v is None:
                         continue

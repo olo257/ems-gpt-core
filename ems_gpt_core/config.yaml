@@ -1,5 +1,5 @@
 name: EMS-GPT Core
-version: "0.41.21"
+version: "0.41.22"
 slug: ems_gpt_core
 description: Niezależny silnik planowania i analityki EMS-GPT
 url: https://github.com/olo257/ems-gpt-core
@@ -42,6 +42,7 @@ options:
   garden_temperature_entity: sensor.klimat_w_ogrodzie_temperature
   room_temperature_entity: ""
   shared_temperature_from_utc: ""
+  additional_temperature_entities: ""
   tou_bridge_override_max_minutes: 180
   executor_enabled: false
   executor_dry_run: true
@@ -86,6 +87,7 @@ schema:
   garden_temperature_entity: str
   room_temperature_entity: str
   shared_temperature_from_utc: str
+  additional_temperature_entities: str
   tou_bridge_override_max_minutes: int(15,720)
   executor_enabled: bool
   executor_dry_run: bool

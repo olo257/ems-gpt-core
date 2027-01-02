@@ -1,3 +1,7 @@
+## 0.41.22
+
+- Wspólny kolektor opcjonalnych temperatur pomieszczeń: jawna lista encji, pełne zamknięte kwadranse UTC, 7 dni odzysku bez nadpisywania. Planer i mapowanie salon/ogród pozostają bez zmian.
+
 ## 0.41.21
 
 - Append-only historia przypisania czujników temperatury Core, bez antydatowania i bez wpływu na planer.
