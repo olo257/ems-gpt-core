@@ -1,3 +1,7 @@
+## 0.41.23
+
+- Odzysk temperatur: najnowsza godzina, cztery godziny z ostatnich 96 h oraz jedna starsza z rotacją i wykorzystaniem wolnego limitu. Nadal maksymalnie sześć zapytań co 15 min i okno 7 dni; bez zmian kwalifikacji, źródeł, SQL, planera ani sterowania.
+
 ## 0.41.22
 
 - Wspólny kolektor opcjonalnych temperatur pomieszczeń: jawna lista encji, pełne zamknięte kwadranse UTC, 7 dni odzysku bez nadpisywania. Planer i mapowanie salon/ogród pozostają bez zmian.
